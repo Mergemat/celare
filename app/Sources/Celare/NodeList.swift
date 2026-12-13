@@ -101,7 +101,7 @@ struct NodeRow: View {
         .contextMenu {
             Button(chosen && connected ? "Reconnect" : "Connect") { Task { await model.connect(node.name) } }
             Button("Measure") { Task { await model.testNodes([node.name]) } }
-                .disabled(!model.testingNodes.isEmpty)
+                .disabled(testing)
             Divider()
             Button("Copy Name") { copy(node.name) }
             Button("Copy Address") { copy("\(node.address):\(node.port)") }

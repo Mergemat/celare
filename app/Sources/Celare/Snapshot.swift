@@ -83,14 +83,11 @@ enum Snapshot {
             model.nodes = nodes
             model.latency = measured
             model.sortBySpeed = true
-            model.notice = "2 of 3 answered"
         case "measuring":
             model.tunnel = tunnel(up: false, last: nil)
             model.nodes = nodes
-            model.findingFastest = true
             model.latency = ["main/Tokyo": measured["main/Tokyo"]!]
             model.testingNodes = ["main/Osaka", "home"]
-            model.testingTotal = 3
         case "remove":
             model.tunnel = tunnel(up: true)
             model.nodes = nodes

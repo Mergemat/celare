@@ -52,6 +52,7 @@ struct MenuView: View {
     /// The tunnel's state, under the node's name.
     private var stateLabel: String {
         if model.connecting != nil { return "Connecting…" }
+        if model.waitingForNode { return "Waiting for a reply…" }
         if let busy = model.busy, ["Disconnecting…", "Keeping…", "Reverting…"].contains(busy) { return busy }
         if model.tunnel?.pending != nil { return "Waiting for you" }
         return isUp ? "Connected" : "Not connected"
@@ -83,7 +84,7 @@ struct MenuView: View {
                 if let name = shownNode {
                     title(model.nodes.first { $0.name == name }?.shortName ?? name).lineLimit(1)
                 } else {
-                    title("Fastest node")
+                    title("First available node")
                 }
                 status
             }
@@ -91,10 +92,9 @@ struct MenuView: View {
     }
 
     /// The node the hero names: the one in use, else the one Connect
-    /// connects to. nil means Connect measures every node first.
+    /// connects to, if one is known yet.
     private var shownNode: String? {
         if let name = model.connecting { return name }
-        if measuringToConnect { return nil }
         if isUp, let name = model.tunnel?.node { return name }
         return model.connectTarget
     }
@@ -135,11 +135,6 @@ struct MenuView: View {
         return "for " + (f.string(from: seconds) ?? "")
     }
 
-    /// Connect has to wait for measurements to know which node is fastest.
-    private var measuringToConnect: Bool {
-        model.findingFastest || (!isUp && model.connectTarget == nil && !model.testingNodes.isEmpty)
-    }
-
     // MARK: the one loud control
 
     @ViewBuilder
@@ -159,29 +154,17 @@ struct MenuView: View {
                 Button {} label: { Spinner(size: .small).tint(.white) }
                     .buttonStyle(PrimaryBarStyle())
                     .allowsHitTesting(false)
-            } else if measuringToConnect {
-                let done = model.testingTotal - model.testingNodes.count
-                Button {} label: {
-                    HStack(spacing: 6) {
-                        Text("Measuring")
-                        Text("\(done) of \(model.testingTotal)").font(.mono).opacity(0.75)
-                    }
-                }
-                .buttonStyle(PrimaryBarStyle())
-                .overlay(alignment: .leading) { BarFill(fraction: Double(done) / Double(max(model.testingTotal, 1))) }
-                .allowsHitTesting(false)
             } else if let pending = model.tunnel?.pending {
                 PendingBar(change: pending, model: model)
             } else if isUp {
                 Button { Task { await model.disconnect() } } label: { Label("Disconnect", systemImage: "power") }
                     .buttonStyle(PrimaryBarStyle())
                     .disabled(model.busy != nil)
+            } else if model.waitingForNode {
+                Button { model.waitingForNode = false } label: { Label("Cancel", systemImage: "xmark") }
+                    .buttonStyle(PrimaryBarStyle())
             } else {
-                Button {
-                    Task {
-                        if let target = model.connectTarget { await model.connect(target) } else { await model.connectFastest() }
-                    }
-                } label: { Label("Connect", systemImage: "power") }
+                Button { Task { await model.connect() } } label: { Label("Connect", systemImage: "power") }
                     .buttonStyle(PrimaryBarStyle())
                     .disabled(model.busy != nil)
             }
@@ -337,7 +320,9 @@ struct MenuView: View {
     /// Nodes added by link come first; each subscription gets
     /// a heading with what its panel reports.
     private func rows(_ groups: [NodeGroup]) -> some View {
-        VStack(alignment: .leading, spacing: 1) {
+        let shown = shownNode
+        let fastest = model.fastest?.node
+        return VStack(alignment: .leading, spacing: 1) {
             ForEach(groups) { group in
                 if group.subscription != nil {
                     GroupHeader(group: group, subscription: group.subscription.flatMap(model.subscription(named:)), model: model)
@@ -345,12 +330,12 @@ struct MenuView: View {
                 }
                 ForEach(group.nodes) { node in
                     NodeRow(node: node,
-                            chosen: shownNode == node.name,
+                            chosen: shown == node.name,
                             connected: isUp,
                             connecting: model.connecting == node.name,
                             testing: model.testingNodes.contains(node.name),
                             result: model.latency[node.name],
-                            fastest: model.fastest?.node == node.name,
+                            fastest: fastest == node.name,
                             model: model)
                         .disabled(model.busy != nil || model.connecting != nil)
                 }
@@ -371,10 +356,9 @@ struct MenuView: View {
                         Task { await model.updateSubscriptions() }
                     }
                 }
-                footerIcon("gauge.with.needle", help: "Measure every node", working: !model.testingNodes.isEmpty) {
+                footerIcon("gauge.with.needle", help: "Measure every node") {
                     Task { await model.testNodes() }
                 }
-                .disabled(!model.testingNodes.isEmpty)
             }
             Text(hint ?? model.notice ?? "")
                 .font(.system(size: 11))

@@ -1,29 +1,27 @@
 import Foundation
 
 extension CLI {
-    /// Deliver completed probes immediately, with at most six CLI processes
-    /// running at once. Each command keeps the usual single-document contract.
-    func testNodes(_ names: [String], receive: @escaping @MainActor @Sendable (TestResult) -> Void) async {
-        var remaining = names.makeIterator()
-        await withTaskGroup(of: TestResult.self) { group in
-            for _ in 0..<min(6, names.count) {
-                if let name = remaining.next() {
-                    group.addTask { await testNode(name) }
-                }
-            }
-            for await result in group {
-                await receive(result)
-                if let name = remaining.next() {
-                    group.addTask { await testNode(name) }
-                }
+    // All measurement requests share the same limit. Waiting for a child
+    // process here leaves Swift's cooperative threads free for other commands.
+    private static let probes: OperationQueue = {
+        let queue = OperationQueue()
+        queue.name = "sh.celare.probes"
+        queue.maxConcurrentOperationCount = 6
+        return queue
+    }()
+
+    func testNode(_ name: String) async -> TestResult {
+        await withCheckedContinuation { continuation in
+            Self.probes.addOperation {
+                continuation.resume(returning: testNodeSync(name))
             }
         }
     }
 
-    private func testNode(_ name: String) async -> TestResult {
-        struct Tests: Decodable, Sendable { let results: [TestResult] }
+    private func testNodeSync(_ name: String) -> TestResult {
+        struct Tests: Decodable { let results: [TestResult] }
         do {
-            let tests: Tests = try await run(["nodes", "test", name])
+            let tests: Tests = try runSync(["nodes", "test", name])
             guard let result = tests.results.first else {
                 throw Failure(code: "empty", message: "No test result for \(name)", hint: nil)
             }

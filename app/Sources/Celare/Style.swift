@@ -62,8 +62,7 @@ struct PrimaryBarStyle: ButtonStyle {
     }
 }
 
-/// A lit band across the primary bar, as wide as the fraction: time left
-/// to Keep, or nodes measured so far.
+/// A lit band across the primary bar shows the time left to Keep.
 struct BarFill: View {
     let fraction: Double
 
@@ -154,6 +153,13 @@ struct Spinner: View {
     }
 }
 
+private struct SnapshotKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
 extension EnvironmentValues {
-    @Entry var snapshot = false
+    var snapshot: Bool {
+        get { self[SnapshotKey.self] }
+        set { self[SnapshotKey.self] = newValue }
+    }
 }

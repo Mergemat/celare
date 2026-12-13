@@ -42,17 +42,17 @@ final class AppModel {
     var serviceMissing = false
     var latency: [String: TestResult] = [:]
     var testingNodes: Set<String> = []
-    /// How many nodes the measurement in progress started with.
-    var testingTotal = 0
     /// When every node was last measured. Opening the menu measures again
     /// once this is older than `staleAfter`.
     var measuredAt: Date?
     static let staleAfter: TimeInterval = 600
-    var busy: String?
+    var busy: String? {
+        didSet { if busy != nil { waitingForNode = false } }
+    }
     /// The node a connect is in progress for, shown while it runs.
     var connecting: String?
-    /// Measuring every node before connecting to the fastest.
-    var findingFastest = false
+    /// Connect was pressed without a target. The first reply can satisfy it.
+    var waitingForNode = false
     /// The last failed action, shown until the next one succeeds.
     var error: CLI.Failure?
     var statusError: CLI.Failure?
@@ -81,8 +81,7 @@ final class AppModel {
 
     /// What Connect connects to: the node picked in the list, else the
     /// last node, else the only node there is, else the fastest one
-    /// measured. Picks that no longer exist are skipped. nil means Connect
-    /// measures every node first.
+    /// measured. With no target, Connect takes the first working node.
     var connectTarget: String? {
         if let chosen, nodes.contains(where: { $0.name == chosen }) { return chosen }
         if let last = tunnel?.lastNode, nodes.contains(where: { $0.name == last }) { return last }
@@ -163,6 +162,7 @@ final class AppModel {
         case .failure(let f):
             (tunnel, statusError) = (nil, f)
         }
+        if tunnel?.state != "down" || tunnel?.pending != nil { waitingForNode = false }
     }
 
     func refreshNodes() async {
@@ -250,37 +250,26 @@ final class AppModel {
         return name
     }
 
-    /// Picks a node for Connect. While connected, the tunnel moves to it.
+    /// A manual pick also takes over a pending Connect request.
     func choose(_ node: String) async {
         chosen = node
-        guard tunnel?.isUp == true, tunnel?.node != node else { return }
+        guard waitingForNode || (tunnel?.isUp == true && tunnel?.node != node) else { return }
         await connect(node)
     }
 
-    /// Humans get a probe rather than a confirm window: if the node can't
-    /// reach the internet, the daemon puts the previous tunnel back.
-    func connect(_ node: String?) async {
-        var args = ["connect", "--probe", "https://www.gstatic.com/generate_204"]
-        if let node {
-            args.insert(node, at: 1)
-            chosen = node
-        }
-        connecting = node ?? connectTarget
-        defer { connecting = nil }
-        await perform("Connecting…", args)
-    }
-
-    /// Measures every node, then connects to the quickest that answered.
-    func connectFastest() async {
-        findingFastest = true
-        await testNodes()
-        findingFastest = false
-        guard let best = fastest else {
-            error = CLI.Failure(code: "no_working_node", message: "No node answered",
-                                hint: "Update your subscriptions, or add another node.")
+    /// Without a previous choice or a measured result, use the first
+    /// successful probe, including one already running in the background.
+    func connect(_ node: String? = nil) async {
+        guard busy == nil, !nodes.isEmpty else { return }
+        guard let target = node ?? connectTarget else {
+            waitingForNode = true
+            await testNodes()
             return
         }
-        await connect(best.node)
+        chosen = target
+        connecting = target
+        defer { connecting = nil }
+        await perform("Connecting…", ["connect", target, "--probe", "https://www.gstatic.com/generate_204"])
     }
 
     func disconnect() async { await perform("Disconnecting…", ["disconnect"]) }
@@ -292,28 +281,34 @@ final class AppModel {
     func measureIfStale(now: Date = .now) async {
         guard phase == .ready, connecting == nil else { return }
         if let measuredAt, now.timeIntervalSince(measuredAt) < Self.staleAfter { return }
-        await testNodes(quietly: true)
+        await testNodes()
     }
 
-    /// Measures the given nodes, every node by default. Quietly skips the
-    /// "2 of 3 answered" notice.
-    func testNodes(_ only: [String]? = nil, quietly: Bool = false) async {
-        guard busy == nil, testingNodes.isEmpty else { return }
-        let names = only ?? nodes.map(\.name)
-        guard !names.isEmpty else { return }
+    /// Each row owns its pending state. A second request can refresh rows
+    /// that have finished without duplicating the probes still in flight.
+    func testNodes(_ only: [String]? = nil) async {
+        guard busy == nil, !nodes.isEmpty else { return }
         if only == nil { measuredAt = .now }
-        testingNodes = Set(names)
-        testingTotal = names.count
-        defer { testingNodes = [] }
-        await cli.testNodes(names) { [weak self] result in
-            self?.latency[result.node] = result
-            self?.testingNodes.remove(result.node)
+        var tests: [Task<Void, Never>] = []
+        for name in only ?? nodes.map(\.name) {
+            guard testingNodes.insert(name).inserted else { continue }
+            tests.append(Task { await measure(name) })
         }
-        let results = names.compactMap { latency[$0] }
-        let answered = results.filter(\.ok)
-        // One node's result shows on its row.
-        if names.count > 1, !quietly {
-            say(answered.isEmpty ? "None of \(results.count) answered" : "\(answered.count) of \(results.count) answered")
+        for test in tests { await test.value }
+    }
+
+    private func measure(_ name: String) async {
+        let result = await cli.testNode(name)
+        testingNodes.remove(name)
+        if nodes.contains(where: { $0.name == name }) { latency[name] = result }
+
+        guard waitingForNode else { return }
+        if let target = connectTarget {
+            await connect(target)
+        } else if testingNodes.isEmpty {
+            waitingForNode = false
+            error = CLI.Failure(code: "no_working_node", message: "No node answered",
+                                hint: "Update your subscriptions, or add another node.")
         }
     }
 
