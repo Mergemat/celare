@@ -103,7 +103,7 @@ func pathServers(t *testing.T) (directPort string, server node.Node) {
 	startEngine(t, fmt.Sprintf(`{
 		"inbounds": [{"listen": "127.0.0.1", "port": %d, "protocol": "vless",
 			"settings": {"clients": [{"id": "22222222-3333-4444-9555-666666666666"}], "decryption": "none"}}],
-		"outbounds": [{"protocol": "freedom", "settings": {"redirect": "%s", "finalRules": [{"action": "allow"}]}}]
+		"outbounds": [{"protocol": "freedom", "settings": {"redirect": "%s", "firewall": [{"action": "allow"}]}}]
 	}`, serverPort, proxied))
 	_, directPort, _ = net.SplitHostPort(direct)
 	return directPort, node.Node{

@@ -149,7 +149,8 @@ func Config(p Plan) ([]byte, error) {
 		Outbounds: []OutboundObject{
 			proxy,
 			direct,
-			{Tag: tagBlock, Protocol: "blackhole"},
+			// Xray otherwise delays blocked connections by 30–90 seconds.
+			{Tag: tagBlock, Protocol: "freedom", Settings: json.RawMessage(`{"firewall":[{"action":"block","delay":0,"logLevel":"none"}]}`)},
 			{Tag: tagDNS, Protocol: "dns"},
 		},
 		Routing: routing{DomainStrategy: "AsIs"},

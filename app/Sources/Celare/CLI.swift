@@ -37,7 +37,9 @@ struct CLI: Sendable {
     func runSync<T: Decodable>(_ args: [String], as: T.Type = T.self) throws -> T {
         let process = Process()
         process.executableURL = binary
-        process.arguments = args + ["--json"]
+        var arguments = args
+        arguments.insert("--json", at: arguments.firstIndex(of: "--") ?? arguments.endIndex)
+        process.arguments = arguments
         let out = Pipe()
         process.standardOutput = out
         process.standardError = FileHandle.nullDevice

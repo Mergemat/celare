@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/Mergemat/celare/internal/config"
-	"github.com/Mergemat/celare/internal/node"
 	"github.com/Mergemat/celare/internal/xrayconf"
 	"golang.org/x/net/dns/dnsmessage"
 )
@@ -24,7 +23,7 @@ func TestRuleDNSServerResolvesItsDomains(t *testing.T) {
 	_, rulePort, _ := net.SplitHostPort(ruleDNS)
 	cfg, err := xrayconf.Config(xrayconf.Plan{
 		// The node is never used: nothing here goes through the proxy.
-		Node:    node.Node{Protocol: "trojan", Address: "203.0.113.1", Port: 443, Password: "pw"},
+		Node:    routingTestNode,
 		Default: config.Direct,
 		Rules: []config.Rule{
 			{Action: config.Direct, Domains: []string{"domain:example.cn"}, DNS: "tcp://" + ruleDNS},

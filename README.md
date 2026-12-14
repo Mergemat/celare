@@ -1,6 +1,6 @@
 # celare
 
-A macOS VPN client for VLESS, VMess, Trojan, Shadowsocks, Hysteria2 and WireGuard that your agents can drive. [celare.omarov.sh](https://celare.omarov.sh)
+A macOS VPN client for VLESS, VMess, Trojan, Shadowsocks, Hysteria2, MASQUE and WireGuard that your agents can drive. [celare.omarov.sh](https://celare.omarov.sh)
 
 ## Install
 
@@ -24,6 +24,24 @@ celare doctor
 
 Rules live in `~/.config/celare/config.toml`, which you can edit by hand.
 
+For public endpoints, Xray requires TLS or another supported encryption method for VLESS and a secure transport for Trojan. Plaintext links to public endpoints will fail.
+
+## Compare nodes
+
+Right-click a node and select **Test Download via Cloudflare (3 MB)** for three 1 MB transfers. The result stays in the context menu and tooltip for this session. This runs only on request.
+
+For a custom test, use a fixed-size HTTPS file you trust. Each round opens a fresh connection per node, one at a time. The first node rotates each round. A download counts only for HTTP 200 with exactly the requested byte count and no compression or redirect.
+
+```sh
+celare nodes bench main/Tokyo main/Osaka --url 'https://speed.cloudflare.com/__down?bytes=1000000' --bytes 1000000 --repeat 5 --timeout 10s --json
+```
+
+This example downloads about 10 MB. Compare the completion count first. Median Mbit/s includes connection setup and successful downloads only. The JSON output includes individual attempts. The active tunnel stays up.
+
+## MASQUE
+
+Import an Xray CONNECT-IP server using Celare's share link format, for example `masque://alice:password@vpn.example.org:443?alpn=h3#Home`. Use percent encoding for credentials. TLS is required. Choose `h3` (default, UDP) or `h2` (TCP). Optional `sni`, `host` and `path` override the TLS name, HTTP authority and request path. Treat share links as passwords.
+
 ## For agents
 
 Any change can be provisional: `celare connect <node> --confirm 60s` reverts by itself unless `celare confirm <id>` runs in time, so an agent can switch servers without cutting off its own connection. Every command takes `--json`. Give your agent the skill:
@@ -33,6 +51,8 @@ mkdir -p ~/.claude/skills/celare && celare skill > ~/.claude/skills/celare/SKILL
 ```
 
 ## Build
+
+Use the Go version in `go.mod` and the Swift toolchain in `.swift-version` with the macOS SDK. To select a specific installed SDK, pass `SWIFT_SDK=/path/to/MacOSX.sdk` to make.
 
 ```sh
 make test   # tests

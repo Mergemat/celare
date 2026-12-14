@@ -102,6 +102,7 @@ enum Names {
         case "trojan": "Trojan"
         case "shadowsocks", "ss": "Shadowsocks"
         case "hysteria2", "hy2": "Hysteria2"
+        case "masque": "MASQUE"
         case "wireguard": "WireGuard"
         default: p
         }
@@ -109,7 +110,7 @@ enum Names {
 
     static func transport(_ t: String) -> String? {
         switch t {
-        case "", "tcp", "raw": nil
+        case "", "tcp", "raw", "masque": nil
         case "ws": "WebSocket"
         case "grpc": "gRPC"
         case "xhttp", "splithttp": "XHTTP"

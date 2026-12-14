@@ -65,7 +65,7 @@ func (a *app) nodesCmd() *cobra.Command {
 share links; subscription nodes come from 'subs update' and are named
 <subscription>/<name>.`,
 	}
-	cmd.AddCommand(a.nodesListCmd(), a.nodesShowCmd(), a.nodesAddCmd(), a.nodesRemoveCmd(), a.nodesTestCmd())
+	cmd.AddCommand(a.nodesListCmd(), a.nodesShowCmd(), a.nodesAddCmd(), a.nodesRemoveCmd(), a.nodesTestCmd(), a.nodesBenchCmd())
 	return cmd
 }
 
@@ -149,7 +149,7 @@ func (a *app) nodesAddCmd() *cobra.Command {
 	var dryRun bool
 	cmd := &cobra.Command{
 		Use:   "add <share-link>",
-		Short: "Add a node from a share link (vless://, vmess://, trojan://, ss://, hysteria2://, wireguard://)",
+		Short: "Add a node from a share link (vless://, vmess://, trojan://, ss://, hysteria2://, masque://, wireguard://)",
 		Long: `Add a node to config.toml from a share link. The name defaults to the link's
 #fragment. Quote the link: it contains & and ?.`,
 		Args: exactArgs(1, "one share link"),

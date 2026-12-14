@@ -31,6 +31,7 @@ type StreamSettings struct {
 	HTTPUpgrade      *PathHost         `json:"httpupgradeSettings,omitempty"`
 	KCPSettings      *KCPSettings      `json:"kcpSettings,omitempty"`
 	RawSettings      *RawSettings      `json:"rawSettings,omitempty"`
+	MasqueSettings   *MasqueSettings   `json:"masqueSettings,omitempty"`
 	HysteriaSettings *HysteriaSettings `json:"hysteriaSettings,omitempty"`
 	Finalmask        json.RawMessage   `json:"finalmask,omitempty"`
 	Sockopt          *Sockopt          `json:"sockopt,omitempty"`
@@ -38,6 +39,13 @@ type StreamSettings struct {
 
 type Sockopt struct {
 	Interface string `json:"interface,omitempty"`
+}
+
+type MasqueSettings struct {
+	User string `json:"user"`
+	Pass string `json:"pass"`
+	Host string `json:"host,omitempty"`
+	Path string `json:"path,omitempty"`
 }
 
 type HysteriaSettings struct {
@@ -102,24 +110,17 @@ type TLSSettings struct {
 	VerifyPeerCertByName string   `json:"verifyPeerCertByName,omitempty"`
 }
 
-type vnext struct {
-	Address string `json:"address"`
-	Port    int    `json:"port"`
-	Users   []user `json:"users"`
-}
-
-type user struct {
-	ID         string `json:"id"`
+// Each proxy outbound describes a single server. Xray now takes the
+// credentials directly in settings alongside the server address.
+type server struct {
+	Address    string `json:"address"`
+	Port       int    `json:"port"`
+	ID         string `json:"id,omitempty"`
 	Encryption string `json:"encryption,omitempty"`
 	Flow       string `json:"flow,omitempty"`
 	Security   string `json:"security,omitempty"`
-}
-
-type server struct {
-	Address  string `json:"address"`
-	Port     int    `json:"port"`
-	Method   string `json:"method,omitempty"`
-	Password string `json:"password,omitempty"`
+	Method     string `json:"method,omitempty"`
+	Password   string `json:"password,omitempty"`
 }
 
 // Outbound renders one node as an Xray outbound with the given tag.
@@ -127,21 +128,23 @@ func Outbound(n node.Node, tag string) (OutboundObject, error) {
 	out := OutboundObject{Tag: tag, Protocol: n.Protocol}
 	switch n.Protocol {
 	case "trojan":
-		out.Settings = map[string]any{"servers": []server{{Address: n.Address, Port: n.Port, Password: n.Password}}}
+		out.Settings = server{Address: n.Address, Port: n.Port, Password: n.Password}
 	case "vless":
 		encryption := n.Encryption
 		if encryption == "" {
 			encryption = "none"
 		}
-		out.Settings = map[string]any{"vnext": []vnext{{
-			Address: n.Address, Port: n.Port,
-			Users: []user{{ID: n.UUID, Encryption: encryption, Flow: n.Flow}},
-		}}}
+		out.Settings = server{Address: n.Address, Port: n.Port, ID: n.UUID, Encryption: encryption, Flow: n.Flow}
 	case "shadowsocks":
-		out.Settings = map[string]any{"servers": []server{{Address: n.Address, Port: n.Port, Method: n.Cipher, Password: n.Password}}}
+		out.Settings = server{Address: n.Address, Port: n.Port, Method: n.Cipher, Password: n.Password}
 	case "hysteria2":
 		out.Protocol = "hysteria"
 		out.Settings = map[string]any{"version": 2, "address": n.Address, "port": n.Port}
+	case "masque":
+		if n.Security.Type != "tls" || n.Transport.Type != "masque" || n.Username == "" || n.Password == "" {
+			return OutboundObject{}, fmt.Errorf("MASQUE requires TLS and user credentials")
+		}
+		out.Settings = server{Address: n.Address, Port: n.Port}
 	case "wireguard":
 		out.Settings = map[string]any{
 			"secretKey": n.WireGuard.PrivateKey,
@@ -155,10 +158,7 @@ func Outbound(n node.Node, tag string) (OutboundObject, error) {
 		// WireGuard carries its own transport and encryption.
 		return out, nil
 	case "vmess":
-		out.Settings = map[string]any{"vnext": []vnext{{
-			Address: n.Address, Port: n.Port,
-			Users: []user{{ID: n.UUID, Security: n.Cipher}},
-		}}}
+		out.Settings = server{Address: n.Address, Port: n.Port, ID: n.UUID, Security: n.Cipher}
 	default:
 		return OutboundObject{}, fmt.Errorf("protocol %q has no Xray outbound", n.Protocol)
 	}
@@ -177,11 +177,25 @@ func streamSettings(n node.Node) (*StreamSettings, error) {
 		s.Network = "hysteria"
 		s.HysteriaSettings = &HysteriaSettings{Version: 2, Auth: n.Password}
 	}
+	if n.Protocol == "masque" {
+		s.MasqueSettings = &MasqueSettings{User: n.Username, Pass: n.Password, Path: t.Path, Host: t.Host}
+	}
 	switch s.Network {
 	case "ws":
 		s.WSSettings = &PathHost{Path: t.Path, Host: t.Host}
 	case "xhttp":
-		s.XHTTPSettings = &XHTTPSettings{Path: t.Path, Host: t.Host, Mode: t.Mode, XPaddingBytes: t.XPaddingBytes}
+		// Xray uses the TLS server name verbatim as the URL authority.
+		// IPv6 literals need brackets there, but never in the TLS name.
+		host := t.Host
+		if host == "" && n.Security.Type == "tls" {
+			if ip := net.ParseIP(n.Security.SNI); ip != nil && strings.Contains(n.Security.SNI, ":") {
+				host = n.Security.SNI
+			}
+		}
+		if net.ParseIP(host) != nil && strings.Contains(host, ":") {
+			host = "[" + host + "]"
+		}
+		s.XHTTPSettings = &XHTTPSettings{Path: t.Path, Host: host, Mode: t.Mode, XPaddingBytes: t.XPaddingBytes}
 		if t.Extra != "" {
 			if !json.Valid([]byte(t.Extra)) {
 				return nil, fmt.Errorf("xhttp extra is not valid JSON")

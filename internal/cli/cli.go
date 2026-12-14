@@ -74,9 +74,9 @@ func Run(ctx context.Context, args []string, env Env) int {
 func (a *app) root() *cobra.Command {
 	root := &cobra.Command{
 		Use:   "celare",
-		Short: "A VPN client for VLESS, VMess, Trojan, Shadowsocks, Hysteria2 and WireGuard, built for agents",
+		Short: "A VPN client for VLESS, VMess, Trojan, Shadowsocks, Hysteria2, MASQUE and WireGuard, built for agents",
 		Long: `celare routes your Mac's traffic through VLESS, VMess, Trojan, Shadowsocks,
-Hysteria2 or WireGuard nodes, with rules by domain, IP, port and network.
+Hysteria2, MASQUE or WireGuard nodes, with rules by domain, IP, port and network.
 
 Policy (nodes, subscriptions, rules, DNS) lives in config.toml; edit it or use
 the nodes/subs/rules commands. The tunnel is changed with connect, disconnect

@@ -4,12 +4,12 @@ struct MenuView: View {
     @Bindable var model: AppModel
     /// False for snapshots: don't start polling the daemon.
     var live = true
-    @State private var adding = false
-    @State private var input = ""
-    @State private var filter = ""
+    @ViewState private var adding = false
+    @ViewState private var input = ""
+    @ViewState private var filter = ""
     /// The footer icon under the pointer, named in the footer.
-    @State private var hint: String?
-    @State private var fitter = WindowFitter()
+    @ViewState private var hint: String?
+    @ViewState private var fitter = WindowFitter()
     @FocusState private var fieldFocused: Bool
 
     var body: some View {
@@ -232,7 +232,7 @@ struct MenuView: View {
             let scheme = String(link.prefix { $0 != ":" })
             return "One \(Names.protocol(scheme == "hy2" ? "hysteria2" : scheme)) node."
         }
-        return "https:// from your panel, or vless://, vmess://, trojan://, ss://, hysteria2://, wireguard://"
+        return "https:// from your panel, or vless://, vmess://, trojan://, ss://, hysteria2://, masque://, wireguard://"
     }
 
     private var addTitle: String {

@@ -49,14 +49,15 @@ func TestEveryProtocolCarriesTraffic(t *testing.T) {
 	realityTarget := httptest.NewTLSServer(http.NotFoundHandler())
 	t.Cleanup(realityTarget.Close)
 
-	cases := []struct {
+	type protocolCase struct {
 		name    string
 		inbound string // %d is the server port
 		client  node.Node
 		// hop makes the client hop ports, over a range of just the
 		// server's port.
 		hop bool
-	}{
+	}
+	cases := []protocolCase{
 		{
 			name: "vless reality vision",
 			inbound: `{"protocol": "vless", "settings": {"clients": [{"id": "` + testUUID + `", "flow": "xtls-rprx-vision"}], "decryption": "none"},
@@ -128,6 +129,16 @@ func TestEveryProtocolCarriesTraffic(t *testing.T) {
 			hop: true,
 		},
 	}
+	for _, alpn := range []string{"h2", "h3"} {
+		security := tlsClient
+		security.ALPN = []string{alpn}
+		cases = append(cases, protocolCase{
+			name: "masque " + alpn,
+			inbound: `{"protocol":"masque","settings":{"users":[{"email":"alice","pass":"masque-pw"}],"address":["10.77.0.1/24"],"mtu":1280},
+               "streamSettings":{"network":"masque","masqueSettings":{},"security":"tls","tlsSettings":{"alpn":["` + alpn + `"],` + certs + `}}}`,
+			client: node.Node{Protocol: "masque", Username: "alice", Password: "masque-pw", Transport: node.Transport{Type: "masque"}, Security: security},
+		})
+	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			port := freePort(t)
@@ -138,7 +149,7 @@ func TestEveryProtocolCarriesTraffic(t *testing.T) {
 			inbound["listen"], inbound["port"] = "127.0.0.1", port
 			// Xray servers refuse private destinations by default; the
 			// target here is on loopback.
-			freedom := map[string]any{"redirect": proxied, "finalRules": []any{map[string]any{"action": "allow"}}}
+			freedom := map[string]any{"redirect": proxied, "firewall": []any{map[string]any{"action": "allow"}}}
 			server, _ := json.Marshal(map[string]any{
 				"inbounds":  []any{inbound},
 				"outbounds": []any{map[string]any{"protocol": "freedom", "settings": freedom}},

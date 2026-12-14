@@ -42,6 +42,8 @@ final class AppModel {
     var serviceMissing = false
     var latency: [String: TestResult] = [:]
     var testingNodes: Set<String> = []
+    var downloading: String?
+    var downloads: [NodeView: DownloadResult] = [:]
     /// When every node was last measured. Opening the menu measures again
     /// once this is older than `staleAfter`.
     var measuredAt: Date?
@@ -172,6 +174,7 @@ final class AppModel {
             nodes = []
         } catch {}
         subscriptions = (try? await cli.run(["subs", "list"], as: [Subscription].self)) ?? []
+        downloads = downloads.filter { nodes.contains($0.key) }
         latency = latency.filter { name, _ in nodes.contains { $0.name == name } }
         nodesLoaded = true
     }
@@ -205,7 +208,7 @@ final class AppModel {
         guard !links.isEmpty else {
             if !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 error = CLI.Failure(code: "bad_link", message: "That isn't a subscription URL or share link",
-                                    hint: "Paste an https:// URL from your panel, or a vless://, vmess://, trojan://, ss://, hysteria2:// or wireguard:// link.")
+                                    hint: "Paste an https:// URL from your panel, or a vless://, vmess://, trojan://, ss://, hysteria2://, masque:// or wireguard:// link.")
             }
             return false
         }
@@ -295,6 +298,23 @@ final class AppModel {
             tests.append(Task { await measure(name) })
         }
         for test in tests { await test.value }
+    }
+
+    /// Runs only on request. A failed download must not change the active tunnel.
+    func testDownload(_ node: NodeView) async {
+        guard downloading == nil, nodes.contains(node) else { return }
+        downloading = node.name
+        defer { downloading = nil }
+        do {
+            let result = try await cli.downloadTest(node.name)
+            guard nodes.contains(node) else { return }
+            downloads[node] = result
+            say(result.summary)
+        } catch let failure as CLI.Failure {
+            self.error = failure
+        } catch {
+            say("Download test failed")
+        }
     }
 
     private func measure(_ name: String) async {
@@ -396,7 +416,7 @@ final class AppModel {
 
 /// Subscription URLs and share links in pasted text, in order.
 enum Links {
-    static let schemes = ["https", "http", "vless", "vmess", "trojan", "ss", "hysteria2", "hy2", "wireguard"]
+    static let schemes = ["https", "http", "vless", "vmess", "trojan", "ss", "hysteria2", "hy2", "masque", "wireguard"]
 
     static func find(in text: String) -> [String] {
         var seen = Set<String>()

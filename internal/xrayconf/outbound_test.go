@@ -31,7 +31,7 @@ func TestOutboundTrojanTLS(t *testing.T) {
 	}, `{
 		"tag": "proxy",
 		"protocol": "trojan",
-		"settings": {"servers": [{"address": "203.0.113.10", "port": 8444, "password": "pw"}]},
+		"settings": {"address": "203.0.113.10", "port": 8444, "password": "pw"},
 		"streamSettings": {
 			"network": "raw",
 			"security": "tls",
@@ -60,11 +60,11 @@ func TestOutboundVLESSRealityVision(t *testing.T) {
 	}, `{
 		"tag": "proxy",
 		"protocol": "vless",
-		"settings": {"vnext": [{
+		"settings": {
 			"address": "example.test",
 			"port": 443,
-			"users": [{"id": "22222222-3333-4444-9555-666666666666", "encryption": "none", "flow": "xtls-rprx-vision"}]
-		}]},
+			"id": "22222222-3333-4444-9555-666666666666", "encryption": "none", "flow": "xtls-rprx-vision"
+		},
 		"streamSettings": {
 			"network": "raw",
 			"security": "reality",
@@ -101,11 +101,11 @@ func TestOutboundVMessWebSocketTLSPins(t *testing.T) {
 	}, `{
 		"tag": "proxy",
 		"protocol": "vmess",
-		"settings": {"vnext": [{
+		"settings": {
 			"address": "example.test",
 			"port": 443,
-			"users": [{"id": "11111111-2222-4333-8444-555555555555", "security": "auto"}]
-		}]},
+			"id": "11111111-2222-4333-8444-555555555555", "security": "auto"
+		},
 		"streamSettings": {
 			"network": "ws",
 			"security": "tls",
@@ -132,12 +132,12 @@ func TestOutboundShadowsocks2022(t *testing.T) {
 	}, `{
 		"tag": "proxy",
 		"protocol": "shadowsocks",
-		"settings": {"servers": [{
+		"settings": {
 			"address": "example.test",
 			"port": 8388,
 			"method": "2022-blake3-aes-256-gcm",
 			"password": "YXDBjYqR/X9fqbty/gK1y6zsF/D11qyva36rJAsTfVo=:YXDBjYqR/X9fqbty/gK1y6zsF/D11qyva36rJAsTfVo="
-		}]},
+		},
 		"streamSettings": {"network": "raw"}
 	}`)
 }
@@ -161,11 +161,11 @@ func TestOutboundVLESSXHTTP(t *testing.T) {
 	}, `{
 		"tag": "proxy",
 		"protocol": "vless",
-		"settings": {"vnext": [{
+		"settings": {
 			"address": "example.test",
 			"port": 443,
-			"users": [{"id": "22222222-3333-4444-9555-666666666666", "encryption": "none"}]
-		}]},
+			"id": "22222222-3333-4444-9555-666666666666", "encryption": "none"
+		},
 		"streamSettings": {
 			"network": "xhttp",
 			"security": "tls",
@@ -337,5 +337,46 @@ func TestOutboundInsecureWithoutPinNamesTheFix(t *testing.T) {
 	}
 	if _, err := xrayconf.Outbound(n, "proxy"); err == nil || !strings.Contains(err.Error(), "pinSHA256") {
 		t.Errorf("err = %v, want one asking for a pinned certificate", err)
+	}
+}
+
+func TestMasqueOutbound(t *testing.T) {
+	n, err := node.ParseLink("masque://alice:pw@vpn.example.test:443/connect?host=example.test&alpn=h2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertOutbound(t, n, `{
+		"tag": "proxy",
+		"protocol": "masque",
+		"settings": {"address": "vpn.example.test", "port": 443},
+		"streamSettings": {
+			"network": "masque",
+			"security": "tls",
+			"tlsSettings": {"alpn": ["h2"]},
+			"masqueSettings": {"user": "alice", "pass": "pw", "host": "example.test", "path": "/connect"}
+		}
+	}`)
+}
+
+func TestXHTTPIPv6Authority(t *testing.T) {
+	for _, tc := range []struct{ sni, host, want string }{
+		{"2001:db8::1", "", "[2001:db8::1]"},
+		{"2001:db8::1", "cdn.example.test", "cdn.example.test"},
+		{"example.test", "2001:db8::2", "[2001:db8::2]"},
+		{"example.test", "[2001:db8::2]:443", "[2001:db8::2]:443"},
+		{"example.test", "", ""},
+	} {
+		n := node.Node{
+			Protocol: "trojan", Address: "2001:db8::1", Port: 443, Password: "pw",
+			Transport: node.Transport{Type: "xhttp", Host: tc.host},
+			Security:  node.Security{Type: "tls", SNI: tc.sni},
+		}
+		o, err := xrayconf.Outbound(n, "proxy")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := o.StreamSettings.XHTTPSettings.Host; got != tc.want || o.StreamSettings.TLSSettings.ServerName != tc.sni {
+			t.Errorf("authority %q for %+v", got, tc)
+		}
 	}
 }

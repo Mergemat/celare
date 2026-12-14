@@ -1,6 +1,10 @@
 import AppKit
 import SwiftUI
 
+// Select the property wrapper explicitly. The macOS 27 SDK also exports
+// a State macro whose plugin ships with Xcode but not Command Line Tools.
+typealias ViewState<Value> = SwiftUI.State<Value>
+
 /// The design has one loud thing: the deep-blue convex bar that carries
 /// the main action. Everything else is quiet. Secondary controls sit flat
 /// and rise convex under the pointer, so what's clickable still reveals
@@ -105,7 +109,7 @@ struct HoverRaiseStyle: ButtonStyle {
         let radius: CGFloat
         let horizontal: CGFloat
         let vertical: CGFloat
-        @State private var hovering = false
+        @ViewState private var hovering = false
         @Environment(\.isEnabled) private var isEnabled
 
         var body: some View {

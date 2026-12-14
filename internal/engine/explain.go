@@ -11,12 +11,13 @@ import (
 	"strconv"
 	"time"
 
+	xrouter "github.com/xtls/xray-core/app/router"
+	routingsession "github.com/xtls/xray-core/app/router/session"
+	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/routing"
-	routingsession "github.com/xtls/xray-core/features/routing/session"
 )
 
 // Decision is where Xray would send a connection.
@@ -203,7 +204,7 @@ func dest(addr net.Address, port int, network string) net.Destination {
 	return net.TCPDestination(addr, net.Port(port))
 }
 
-func pickRoute(router routing.Router, inbound string, target net.Destination, ips []stdnet.IP) (routing.Route, error) {
+func pickRoute(router *xrouter.Router, inbound string, target net.Destination, ips []stdnet.IP) (routing.Route, error) {
 	ob := &session.Outbound{Target: target}
 	ctx := session.ContextWithInbound(context.Background(), &session.Inbound{Tag: inbound})
 	ctx = session.ContextWithOutbounds(ctx, []*session.Outbound{ob})
@@ -273,7 +274,7 @@ func readFacts(configJSON []byte) (facts, error) {
 
 // routerOf builds an Xray instance without inbounds, so nothing listens
 // and no interface is created, and returns its router.
-func routerOf(configJSON []byte) (routing.Router, func(), error) {
+func routerOf(configJSON []byte) (*xrouter.Router, func(), error) {
 	var raw map[string]any
 	if err := json.Unmarshal(configJSON, &raw); err != nil {
 		return nil, nil, err
@@ -289,8 +290,8 @@ func routerOf(configJSON []byte) (routing.Router, func(), error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("xray could not build the config: %w", err)
 	}
-	router, ok := instance.GetFeature(routing.RouterType()).(routing.Router)
-	if !ok {
+	router := instance.Router()
+	if router == nil {
 		instance.Close()
 		return nil, nil, fmt.Errorf("xray built no router")
 	}

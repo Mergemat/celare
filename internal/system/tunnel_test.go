@@ -189,7 +189,7 @@ func TestStartRoutesIntoAFreshUtunAndBindsToWiFi(t *testing.T) {
 		Outbounds []struct {
 			Tag      string `json:"tag"`
 			Settings struct {
-				Servers []struct{ Address string } `json:"servers"`
+				Address string `json:"address"`
 			} `json:"settings"`
 			StreamSettings struct {
 				Sockopt     struct{ Interface string } `json:"sockopt"`
@@ -212,7 +212,7 @@ func TestStartRoutesIntoAFreshUtunAndBindsToWiFi(t *testing.T) {
 	// The server's domain is resolved before DNS moves into the tunnel;
 	// otherwise Xray would need the tunnel to find the tunnel. The domain
 	// stays the TLS server name.
-	if got := proxy.Settings.Servers[0].Address; got != "203.0.113.9" {
+	if got := proxy.Settings.Address; got != "203.0.113.9" {
 		t.Errorf("proxy address %q, want the pre-resolved 203.0.113.9", got)
 	}
 	if got := proxy.StreamSettings.TLSSettings.ServerName; got != "tokyo.example.test" {
@@ -507,5 +507,27 @@ func TestRecoverRemovesTheScopedDefaultOfAnOlderSession(t *testing.T) {
 	}
 	if !r.has("delete 0.0.0.0/0 via en0 scoped=true") {
 		t.Fatalf("recover left the old session's scoped default: %v", r.ran)
+	}
+}
+
+func TestHTTPTransportFamily(t *testing.T) {
+	for _, tc := range []struct {
+		network, alpn string
+		tcp           bool
+	}{
+		{"masque", "h2", true}, {"masque", "h3", false}, {"xhttp", "h3", false}, {"xhttp", "h3,h2", true}, {"xhttp", "h2", true},
+	} {
+		n := node.Node{
+			Protocol:  "vless",
+			Transport: node.Transport{Type: tc.network, Mode: "packet-up"},
+			Security:  node.Security{Type: "tls", ALPN: strings.Split(tc.alpn, ",")},
+		}
+		if tc.network == "masque" {
+			n.Protocol = "masque"
+			n.Transport.Mode = ""
+		}
+		if system.UsesTCP(n) != tc.tcp {
+			t.Errorf("incorrect TCP check for %+v", tc)
+		}
 	}
 }

@@ -4,6 +4,13 @@ import Testing
 
 @MainActor
 struct MenuLogicTests {
+    @Test func masqueLinkAndDisplayName() {
+        let link = "masque://user:pass@[2001:db8::1]:443?alpn=h2#Home"
+        #expect(Links.find(in: link) == [link])
+        #expect(Names.protocol("masque") == "MASQUE")
+        #expect(Names.transport("masque") == nil)
+    }
+
     @Test func pastedTextYieldsOnlySubscriptionURLsAndShareLinks() {
         let pasted = """
         Your nodes:

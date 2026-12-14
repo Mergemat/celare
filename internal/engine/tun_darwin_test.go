@@ -17,11 +17,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/xtls/xray-core/proxy/wireguard"
 	"golang.org/x/net/dns/dnsmessage"
 	"golang.org/x/sys/unix"
 	"golang.zx2c4.com/wireguard/tun"
-	"golang.zx2c4.com/wireguard/tun/netstack"
-	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/header"
 
 	"github.com/Mergemat/celare/internal/config"
@@ -64,7 +63,7 @@ func TestTUNCarriesAppTraffic(t *testing.T) {
 		}
 	}
 
-	conn, err := apps.DialUDPAddrPort(netip.AddrPort{}, netip.AddrPortFrom(siteV4, 7))
+	conn, err := apps.DialContext(ctx, "udp", netip.AddrPortFrom(siteV4, 7).String())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,9 +201,9 @@ func startUpstream(t testing.TB) int {
 		"inbounds": [{"listen": "127.0.0.1", "port": %d, "protocol": "vless",
 			"settings": {"clients": [{"id": %q}], "decryption": "none"}}],
 		"outbounds": [
-			{"tag": "web", "protocol": "freedom", "settings": {"redirect": %q, "finalRules": [{"action": "allow"}]}},
-			{"tag": "dns", "protocol": "freedom", "settings": {"redirect": %q, "finalRules": [{"action": "allow"}]}},
-			{"tag": "echo", "protocol": "freedom", "settings": {"redirect": %q, "finalRules": [{"action": "allow"}]}}
+			{"tag": "web", "protocol": "freedom", "settings": {"redirect": %q, "firewall": [{"action": "allow"}]}},
+			{"tag": "dns", "protocol": "freedom", "settings": {"redirect": %q, "firewall": [{"action": "allow"}]}},
+			{"tag": "echo", "protocol": "freedom", "settings": {"redirect": %q, "firewall": [{"action": "allow"}]}}
 		],
 		"routing": {"rules": [
 			{"port": "53", "outboundTag": "dns"},
@@ -216,7 +215,7 @@ func startUpstream(t testing.TB) int {
 
 // startTUN brings up celare's tunnel config on a stand-in utun and
 // returns the apps' network.
-func startTUN(t testing.TB, serverPort int) *netstack.Net {
+func startTUN(t testing.TB, serverPort int) *wireguard.Net {
 	apps, _ := startTUNWire(t, serverPort)
 	return apps
 }
@@ -229,7 +228,7 @@ type utun struct {
 }
 
 // startTUNWire also returns the apps' end of the utun, for raw packets.
-func startTUNWire(t testing.TB, serverPort int) (*netstack.Net, *utun) {
+func startTUNWire(t testing.TB, serverPort int) (*wireguard.Net, *utun) {
 	t.Helper()
 	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_DGRAM, 0)
 	if err != nil {
@@ -256,7 +255,7 @@ func startTUNWire(t testing.TB, serverPort int) (*netstack.Net, *utun) {
 	}
 	startEngine(t, string(cfg))
 
-	dev, apps, err := netstack.CreateNetTUN([]netip.Addr{appV4, appV6}, []netip.Addr{tunDNS}, 1500)
+	dev, apps, err := wireguard.CreateNetTUN([]netip.Addr{appV4, appV6}, []netip.Addr{tunDNS}, 1500, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -304,7 +303,7 @@ func (w *utun) toApps(dev tun.Device) {
 			continue
 		}
 		pkt := buf[utunHeader:n]
-		if header.IPVersion(pkt) == header.IPv4Version && header.IPv4(pkt).DestinationAddress() == tcpip.AddrFrom4(rawV4.As4()) {
+		if header.IPVersion(pkt) == header.IPv4Version && header.IPv4(pkt).DestinationAddress() == rawV4 {
 			select {
 			case w.raw <- slices.Clone(pkt):
 			default:
@@ -344,7 +343,7 @@ func (w *utun) send(pkt []byte) bool {
 // tcpPacket is a bare IPv4 TCP segment with room for the utun header.
 func tcpPacket(src, dst netip.AddrPort, seq, ack uint32, flags header.TCPFlags) []byte {
 	pkt := make([]byte, utunHeader+header.IPv4MinimumSize+header.TCPMinimumSize)
-	srcAddr, dstAddr := tcpip.AddrFrom4(src.Addr().As4()), tcpip.AddrFrom4(dst.Addr().As4())
+	srcAddr, dstAddr := src.Addr(), dst.Addr()
 	ip := header.IPv4(pkt[utunHeader:])
 	ip.Encode(&header.IPv4Fields{
 		TotalLength: header.IPv4MinimumSize + header.TCPMinimumSize,
@@ -369,7 +368,7 @@ func tcpPacket(src, dst netip.AddrPort, seq, ack uint32, flags header.TCPFlags) 
 	return pkt
 }
 
-func appClient(apps *netstack.Net) *http.Client {
+func appClient(apps *wireguard.Net) *http.Client {
 	return &http.Client{
 		Timeout:   30 * time.Second,
 		Transport: &http.Transport{DialContext: apps.DialContext, DisableKeepAlives: true},

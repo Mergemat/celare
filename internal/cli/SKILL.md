@@ -1,6 +1,6 @@
 ---
 name: celare
-description: Drive the celare VPN on this Mac. Use when the task touches the VPN, proxy nodes, share links (vless://, vmess://, trojan://, ss://, hysteria2://, wireguard://), subscriptions, which sites go through the proxy, or a site being blocked or unreachable.
+description: Drive the celare VPN on this Mac. Use when the task touches the VPN, proxy nodes, share links (vless://, vmess://, trojan://, ss://, hysteria2://, masque://, wireguard://), subscriptions, which sites go through the proxy, or a site being blocked or unreachable.
 ---
 
 # celare
@@ -25,7 +25,7 @@ Your own connection probably runs through this tunnel. A bad change can cut you 
 
 ## Common tasks
 
-- Pick a node: `celare nodes test --json` (fastest first), then connect as above.
+- Use `celare nodes test --json` to measure time to response headers. To compare complete downloads, run `celare nodes bench <node> [node...] --url <https-url> --bytes <exact-size> --repeat 3 --json`. Check success counts before comparing median speeds. Each node downloads the file once per round.
 - Route a site through the proxy: `celare rules add proxy domain:example.com --name example --first`, then `celare apply --dry-run`, then `celare apply --confirm 60s`.
 - Rules take any mix of domains (`domain:`, `full:`, `geosite:`, ...) and IPs (CIDRs, `geoip:`); a rule matches any of them. `--port` and `--network` narrow a rule, and a rule can have only those: `celare rules add block --network udp --port 443` (QUIC falls back to TCP), `celare rules add direct --port 22`.
 - Domestic sites direct, everything else proxied: `celare rules add direct geosite:cn geoip:cn --dns 223.5.5.5 --name cn` (use the user's country code and a resolver there). `--dns` resolves the rule's domains with that server, asked the way the rule routes, so direct sites get addresses near the user. It also suits an internal resolver for company domains. To change or drop it, `celare rules remove cn` and add the rule again.

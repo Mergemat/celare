@@ -79,6 +79,20 @@ struct NodeTestsTests {
         #expect(model.error == nil)
     }
 
+    @Test func downloadTestKeepsLatencyAndSelectionSeparate() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let model = AppModel(cli: fixture.cli)
+        let target = node("fast")
+        model.nodes = [target]
+        await model.testDownload(target)
+        #expect(model.downloads[target]?.success == 2)
+        #expect(model.downloads[target]?.summary.contains("2/3") == true)
+        #expect(model.downloading == nil)
+        #expect(model.latency.isEmpty)
+        #expect(model.chosen == nil)
+    }
+
     @Test func connectReportsFailureWhenEveryNodeFails() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
@@ -146,6 +160,10 @@ private struct Fixture {
           connect|disconnect) echo '{"ok":true,"data":{}}'; exit 0 ;;
           status) echo '{"ok":true,"data":{"state":"down","since":"2026-10-21T00:00:00Z"}}'; exit 0 ;;
         esac
+        if [ "$2" = bench ]; then
+            echo '{"ok":true,"data":{"results":[{"node":"fast","success":2,"medianMbps":20,"samples":[{},{"error":"timeout"},{}]}]}}'
+            exit 0
+        fi
         case "$3" in
           fast) echo '{"ok":true,"data":{"results":[{"node":"fast","ok":true,"latencyMs":15}]}}' ;;
           broken) echo '{"ok":false,"error":{"code":"test_failed","message":"node unavailable"}}'; exit 1 ;;

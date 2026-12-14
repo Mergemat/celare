@@ -102,6 +102,11 @@ struct NodeRow: View {
             Button(chosen && connected ? "Reconnect" : "Connect") { Task { await model.connect(node.name) } }
             Button("Measure") { Task { await model.testNodes([node.name]) } }
                 .disabled(testing)
+            Button("Test Download via Cloudflare (3 MB)") { Task { await model.testDownload(node) } }
+                .disabled(model.downloading != nil)
+            if let download = model.downloads[node] {
+                Text("Last download · \(download.summary)")
+            }
             Divider()
             Button("Copy Name") { copy(node.name) }
             Button("Copy Address") { copy("\(node.address):\(node.port)") }
@@ -127,7 +132,9 @@ struct NodeRow: View {
     /// The protocol is in the tooltip; this column is for speed.
     @ViewBuilder
     private var trailing: some View {
-        if let result {
+        if model.downloading == node.name {
+            Text("Testing…").font(.mono).foregroundStyle(.secondary)
+        } else if let result {
             Text(result.ok ? "\(result.latencyMs ?? 0) ms" : "no answer")
                 .font(.mono)
                 .foregroundStyle(!result.ok ? AnyShapeStyle(.tertiary) : fastest ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
@@ -140,6 +147,10 @@ struct NodeRow: View {
 
     private var tooltip: String {
         var lines = [node.name, node.summary, "\(node.address):\(node.port)"]
+        if let download = model.downloads[node] {
+            lines.append("Last download · \(download.summary)")
+            if let error = download.samples.compactMap(\.error).first { lines.append(error) }
+        }
         if let error = result?.error, result?.ok == false { lines.append("Last test: \(error)") }
         return lines.joined(separator: "\n")
     }

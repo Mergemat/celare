@@ -17,6 +17,7 @@ type Node struct {
 	Protocol   string `json:"protocol,omitempty"`
 	Address    string `json:"address,omitempty"`
 	Port       int    `json:"port,omitempty"`
+	Username   string `json:"username,omitempty"`
 	Password   string `json:"password,omitempty"`
 	UUID       string `json:"uuid,omitempty"`
 	Flow       string `json:"flow,omitempty"`
@@ -84,6 +85,7 @@ func (n Node) Redacted() Node {
 			*s = r
 		}
 	}
+	hide(&n.Username)
 	hide(&n.Password)
 	hide(&n.UUID)
 	hide(&n.Obfs.Password)
@@ -162,6 +164,29 @@ func ParseLink(uri string) (Node, error) {
 		n.Security.Type = "tls"
 		n.PortHopping = q.Get("mport")
 		n.Obfs = Obfs{Type: q.Get("obfs"), Password: q.Get("obfs-password")}
+	case "masque":
+		n.Username = u.User.Username()
+		n.Password, _ = u.User.Password()
+		if n.Username == "" || n.Password == "" || strings.Contains(n.Username, ":") {
+			return Node{}, errors.New("MASQUE requires user:password")
+		}
+		if n.Address == "" || n.Port < 1 || n.Port > 65535 {
+			return Node{}, errors.New("MASQUE requires a server address and port in 1–65535")
+		}
+		if (n.Security.Type != "" && n.Security.Type != "tls") || (n.Transport.Type != "" && n.Transport.Type != "masque") {
+			return Node{}, errors.New("MASQUE requires the masque transport over TLS")
+		}
+		n.Transport.Type = "masque"
+		n.Security.Type = "tls"
+		if len(n.Security.ALPN) == 0 {
+			n.Security.ALPN = []string{"h3"}
+		}
+		if len(n.Security.ALPN) != 1 || (n.Security.ALPN[0] != "h3" && n.Security.ALPN[0] != "h2") {
+			return Node{}, errors.New("MASQUE requires alpn=h3 or alpn=h2")
+		}
+		if n.Transport.Path == "" {
+			n.Transport.Path = u.Path
+		}
 	case "wireguard":
 		n.WireGuard = WireGuard{
 			PrivateKey:     u.User.Username(),
@@ -198,18 +223,21 @@ func splitList(s string) []string {
 // format). Port is a json.Number because generators disagree on whether
 // it is a number or a string.
 type vmessLink struct {
-	Name     string      `json:"ps"`
-	Address  string      `json:"add"`
-	Port     json.Number `json:"port"`
-	ID       string      `json:"id"`
-	Cipher   string      `json:"scy"`
-	Network  string      `json:"net"`
-	Security string      `json:"tls"`
-	Path     string      `json:"path"`
-	Host     string      `json:"host"`
-	SNI      string      `json:"sni"`
-	FP       string      `json:"fp"`
-	ALPN     string      `json:"alpn"`
+	Name      string      `json:"ps"`
+	Address   string      `json:"add"`
+	Port      json.Number `json:"port"`
+	ID        string      `json:"id"`
+	Cipher    string      `json:"scy"`
+	Network   string      `json:"net"`
+	Security  string      `json:"tls"`
+	Path      string      `json:"path"`
+	Host      string      `json:"host"`
+	SNI       string      `json:"sni"`
+	FP        string      `json:"fp"`
+	PublicKey string      `json:"pbk"`
+	ShortID   string      `json:"sid"`
+	SpiderX   string      `json:"spx"`
+	ALPN      string      `json:"alpn"`
 	// Type means the header type for tcp/kcp, "multi" for grpc and the
 	// mode for xhttp.
 	Type      string      `json:"type"`
@@ -252,6 +280,9 @@ func parseVMess(payload string) (Node, error) {
 			Type:                 v.Security,
 			SNI:                  v.SNI,
 			Fingerprint:          v.FP,
+			PublicKey:            v.PublicKey,
+			ShortID:              v.ShortID,
+			SpiderX:              v.SpiderX,
 			ALPN:                 splitList(v.ALPN),
 			PinnedPeerCertSHA256: splitList(v.Pins),
 			VerifyPeerCertByName: v.VCN,

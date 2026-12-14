@@ -2,7 +2,7 @@ import SwiftUI
 
 @main
 struct CelareApp: App {
-    @State private var model: AppModel
+    @ViewState private var model: AppModel
 
     init() {
         let model = AppModel()

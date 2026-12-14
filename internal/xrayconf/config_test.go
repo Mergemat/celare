@@ -11,12 +11,13 @@ import (
 	"github.com/xtls/xray-core/core"
 )
 
-var plainVLESS = node.Node{
+var tlsVLESS = node.Node{
 	Protocol:   "vless",
 	Address:    "203.0.113.5",
 	Port:       443,
 	UUID:       "22222222-3333-4444-9555-666666666666",
 	Encryption: "none",
+	Security:   node.Security{Type: "tls", SNI: "vpn.example.test"},
 }
 
 // A rule's domain and IP conditions become separate Xray rules, because
@@ -26,7 +27,7 @@ var plainVLESS = node.Node{
 // over sniffed domains, or the IP rules could never match.
 func TestConfigRoutingAndInterfaceBinding(t *testing.T) {
 	got := renderConfig(t, xrayconf.Plan{
-		Node:    plainVLESS,
+		Node:    tlsVLESS,
 		Default: config.Proxy,
 		Rules: []config.Rule{
 			{Action: config.Direct, Domains: []string{"full:localhost"}, IPs: []string{"192.168.0.0/16"}},
@@ -51,11 +52,11 @@ func TestConfigRoutingAndInterfaceBinding(t *testing.T) {
 			{
 				"tag": "proxy",
 				"protocol": "vless",
-				"settings": {"vnext": [{"address": "203.0.113.5", "port": 443, "users": [{"id": "22222222-3333-4444-9555-666666666666", "encryption": "none"}]}]},
-				"streamSettings": {"network": "raw", "sockopt": {"interface": "en0"}}
+				"settings": {"address": "203.0.113.5", "port": 443, "id": "22222222-3333-4444-9555-666666666666", "encryption": "none"},
+				"streamSettings": {"network": "raw", "security": "tls", "tlsSettings": {"serverName": "vpn.example.test"}, "sockopt": {"interface": "en0"}}
 			},
 			{"tag": "direct", "protocol": "freedom", "streamSettings": {"sockopt": {"interface": "en0"}}},
-			{"tag": "block", "protocol": "blackhole"},
+			{"tag": "block", "protocol": "freedom", "settings": {"firewall": [{"action": "block", "delay": 0, "logLevel": "none"}]}},
 			{"tag": "dns-out", "protocol": "dns"}
 		],
 		"routing": {
@@ -76,7 +77,7 @@ func TestConfigRoutingAndInterfaceBinding(t *testing.T) {
 // lookups follow the routing rules instead of leaking to the ISP.
 func TestConfigTUNHijacksDNS(t *testing.T) {
 	got := renderConfig(t, xrayconf.Plan{
-		Node:    plainVLESS,
+		Node:    tlsVLESS,
 		Default: config.Direct,
 		TUN:     &xrayconf.TUN{Name: "utun9", MTU: 1500},
 	})
@@ -124,7 +125,7 @@ func renderConfig(t *testing.T, p xrayconf.Plan) []byte {
 // The daemon's Xray logs to a file at info level without access lines,
 // so socket and outbound failures are on record without per-connection noise.
 func TestConfigLogFile(t *testing.T) {
-	got := renderConfig(t, xrayconf.Plan{Node: plainVLESS, Default: config.Proxy, LogLevel: "info", LogFile: "/tmp/x.log"})
+	got := renderConfig(t, xrayconf.Plan{Node: tlsVLESS, Default: config.Proxy, LogLevel: "info", LogFile: "/tmp/x.log"})
 	var cfg struct {
 		Log map[string]string `json:"log"`
 	}

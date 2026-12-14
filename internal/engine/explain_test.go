@@ -9,9 +9,14 @@ import (
 	"github.com/Mergemat/celare/internal/xrayconf"
 )
 
+var routingTestNode = node.Node{
+	Protocol: "trojan", Address: "203.0.113.1", Port: 443, Password: "pw",
+	Security: node.Security{Type: "tls", SNI: "vpn.example.test"},
+}
+
 func TestExplainUsesXraysOwnRouter(t *testing.T) {
 	cfg, err := xrayconf.Config(xrayconf.Plan{
-		Node:    node.Node{Protocol: "trojan", Address: "203.0.113.1", Port: 443, Password: "pw"},
+		Node:    routingTestNode,
 		Default: config.Proxy,
 		Rules: []config.Rule{
 			{Action: config.Block, Domains: []string{"domain:ads.example.test"}},
@@ -55,7 +60,7 @@ func TestExplainUsesXraysOwnRouter(t *testing.T) {
 
 func TestExplainSaysWhenASniffedDomainWouldDecide(t *testing.T) {
 	cfg, err := xrayconf.Config(xrayconf.Plan{
-		Node:    node.Node{Protocol: "trojan", Address: "203.0.113.1", Port: 443, Password: "pw"},
+		Node:    routingTestNode,
 		Default: config.Proxy,
 		Rules:   []config.Rule{{Action: config.Direct, IPs: []string{"10.0.0.0/8"}}},
 		TUN:     &xrayconf.TUN{Name: "utun99", MTU: 1500},
@@ -79,7 +84,7 @@ func TestExplainSaysWhenASniffedDomainWouldDecide(t *testing.T) {
 // destination.
 func TestExplainPortAndNetworkNarrowARule(t *testing.T) {
 	cfg, err := xrayconf.Config(xrayconf.Plan{
-		Node:    node.Node{Protocol: "trojan", Address: "203.0.113.1", Port: 443, Password: "pw"},
+		Node:    routingTestNode,
 		Default: config.Proxy,
 		Rules: []config.Rule{
 			{Action: config.Block, Network: "udp", Port: "443"},
@@ -117,7 +122,7 @@ func TestExplainPortAndNetworkNarrowARule(t *testing.T) {
 // rule then routes the connection.
 func TestExplainNamesTheDNSServerThatResolvesADomain(t *testing.T) {
 	cfg, err := xrayconf.Config(xrayconf.Plan{
-		Node:    node.Node{Protocol: "trojan", Address: "203.0.113.1", Port: 443, Password: "pw"},
+		Node:    routingTestNode,
 		Default: config.Proxy,
 		Rules: []config.Rule{
 			{Action: config.Proxy, Domains: []string{"full:a.example.test"}},
