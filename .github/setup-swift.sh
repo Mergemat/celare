@@ -18,3 +18,11 @@ bin="$target/$release-osx-package.pkg/Payload/usr/bin"
 "$bin/swift" --version | grep -F "Swift version $version "
 echo "$bin" >> "$GITHUB_PATH"
 echo "SWIFT_EXEC=$bin/swiftc" >> "$GITHUB_ENV"
+
+# Swift.org also ships clang. Keep cgo on the runner's Xcode compiler
+# and give both toolchains the same macOS SDK.
+{
+    echo "SDKROOT=$(xcrun --sdk macosx --show-sdk-path)"
+    echo "CC=$(xcrun --sdk macosx --find clang)"
+    echo "CXX=$(xcrun --sdk macosx --find clang++)"
+} >> "$GITHUB_ENV"
