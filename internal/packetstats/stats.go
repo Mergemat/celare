@@ -45,6 +45,7 @@ type UDP struct {
 	Stalls              uint64 `json:"stalls"`
 	Resumes             uint64 `json:"resumes"`
 	RepairFlows         uint64 `json:"repairFlows"`
+	StreamFlows         uint64 `json:"streamFlows"`
 	ParityReceived      uint64 `json:"parityReceived"`
 	RepairBytesReceived uint64 `json:"repairBytesReceived"`
 	Sent                uint64 `json:"sent"`
@@ -60,7 +61,7 @@ type UDP struct {
 // and duration so unrelated JSON on stderr does not become a report.
 type report struct {
 	OK, Established                                     *bool
-	UDP, UDPRepair                                      bool
+	UDP, UDPRepair, UDPStream                           bool
 	DurationMs                                          *uint64
 	Retries, SamePathRetries                            uint64
 	Stalls, FrameTimeouts, ReplayTimeouts, SlowSwitches uint64
@@ -167,6 +168,9 @@ func (h *History) snapshot(now time.Time) *Summary {
 			}
 			if r.UDPRepair {
 				u.RepairFlows++
+			}
+			if r.UDPStream {
+				u.StreamFlows++
 			}
 			u.Stalls += r.Stalls
 			u.Resumes += r.Resumes

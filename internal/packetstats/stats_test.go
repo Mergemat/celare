@@ -58,6 +58,29 @@ func TestRecentReports(t *testing.T) {
 	}
 }
 
+func TestUDPStreamReports(t *testing.T) {
+	var h History
+	now := time.Now()
+	for _, line := range []string{
+		udpLine,
+		`{"udp":true,"established":true,"durationMs":5,"udpStream":false}`,
+		`{"udp":true,"established":true,"durationMs":10,"udpStream":true}`,
+		`{"udp":true,"established":true,"durationMs":12,"udpStream":true}`,
+		`{"ok":true,"durationMs":3,"udpStream":true}`,
+		`{"udp":true,"established":true,"durationMs":15,"udpStream":"private"}`,
+	} {
+		h.record([]byte(line), now)
+	}
+	s := h.snapshot(now)
+	if s == nil || s.UDP.StreamFlows != 2 || s.UDP.RepairFlows != 1 || s.UDP.Attempts != 4 || s.TCP.Flows != 1 {
+		t.Fatalf("unexpected stream counts: %+v", s)
+	}
+	b, err := json.Marshal(s)
+	if err != nil || !bytes.Contains(b, []byte(`"streamFlows":2`)) || bytes.Contains(b, []byte("udpStream")) || bytes.Contains(b, []byte("private")) {
+		t.Fatal("unexpected stream summary fields", err)
+	}
+}
+
 func TestUploadQueueWait(t *testing.T) {
 	var h History
 	now := time.Now()

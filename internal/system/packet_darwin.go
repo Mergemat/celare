@@ -172,6 +172,9 @@ func (p PacketPlan) coreConfig(configDir string) map[string]any {
 	if p.Node.Packet.UDPRepair {
 		cfg["udp_repair"] = true
 	}
+	if p.Node.Packet.UDPStream {
+		cfg["udp_stream"] = true
+	}
 	return cfg
 }
 

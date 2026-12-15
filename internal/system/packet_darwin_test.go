@@ -37,16 +37,19 @@ func simulatedTunnel(t *testing.T) *Tunnel {
 	}
 }
 
-func TestPacketUDPRepairConfig(t *testing.T) {
-	for _, opts := range []string{"", "?udp=1", "?udp=1&repair=1"} {
+func TestPacketUDPOptions(t *testing.T) {
+	for _, opts := range []string{"", "?udp=1", "?udp=1&repair=1", "?udp=1&stream=1"} {
 		n, err := node.ParseLink("continuity://test@127.0.0.1:443" + opts)
 		if err != nil {
 			t.Fatal(err)
 		}
 		plan := PacketPlan{Node: n}
-		got, present := plan.coreConfig(t.TempDir())["udp_repair"]
-		if present != (opts == "?udp=1&repair=1") || present && got != true {
-			t.Errorf("opts %q gave udp_repair=%v, present=%v", opts, got, present)
+		cfg := plan.coreConfig(t.TempDir())
+		for key, want := range map[string]bool{"udp_repair": opts == "?udp=1&repair=1", "udp_stream": opts == "?udp=1&stream=1"} {
+			got, present := cfg[key]
+			if present != want || present && got != true {
+				t.Errorf("opts %q gave %s=%v, present=%v", opts, key, got, present)
+			}
 		}
 	}
 }
@@ -68,6 +71,7 @@ func TestManagedPacketDriver(t *testing.T) {
 		Alternate        string `json:"alternate_remote"`
 		Extended         bool   `json:"extended_ports"`
 		UDPRepair        bool   `json:"udp_repair"`
+		UDPStream        bool   `json:"udp_stream"`
 		Certificate      string `json:"server_certificate"`
 	}
 	b, err := os.ReadFile(file)
@@ -94,6 +98,12 @@ func TestManagedPacketDriver(t *testing.T) {
 	}
 	if cfg.UDPRepair {
 		opts += "&repair=1"
+	}
+	if os.Getenv("CONTINUITY_PACKET_STREAM") == "1" && !cfg.UDPStream {
+		t.Fatal("fixture did not request UDP stream mode")
+	}
+	if cfg.UDPStream {
+		opts += "&stream=1"
 	}
 	n, err := node.ParseLink("continuity://test@" + cfg.Remote + opts + "#local")
 	if err != nil {
@@ -142,9 +152,9 @@ func TestManagedPacketDriver(t *testing.T) {
 	}()
 	select {
 	case <-stop:
-		// Let the extended and repair cases report active UDP flows.
+		// Let the extended and opt-in modes report active UDP flows.
 		// The baseline still exercises abrupt exit with no final flush.
-		graceful := cfg.Extended || cfg.UDPRepair
+		graceful := cfg.Extended || cfg.UDPRepair || cfg.UDPStream
 		child := process.(*packetProcess)
 		if graceful {
 			err = child.in.Close()
@@ -179,6 +189,9 @@ func TestManagedPacketDriver(t *testing.T) {
 		if graceful && ((before.UDP.RepairFlows > 0) != cfg.UDPRepair ||
 			(before.UDP.RepairBytesReceived > 0) != cfg.UDPRepair) {
 			t.Fatal("unexpected repair negotiation or overhead")
+		}
+		if cfg.UDPStream && before.UDP.StreamFlows != before.UDP.Established || !cfg.UDPStream && before.UDP.StreamFlows != 0 {
+			t.Fatal("unexpected UDP stream negotiation")
 		}
 		// Also collect the replacement's reports separately so late reports
 		// from the first child cannot satisfy the reconnect assertion.

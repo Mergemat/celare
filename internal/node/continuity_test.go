@@ -1,6 +1,10 @@
 package node
 
-import "testing"
+import (
+	"bytes"
+	"encoding/json"
+	"testing"
+)
 
 func TestContinuity(t *testing.T) {
 	link := "continuity://laptop@192.0.2.1:8443?alt=%5B2001:db8::1%5D:443&udp=1&queue=1&ports=1#Home"
@@ -31,6 +35,37 @@ func TestContinuityUDPRepair(t *testing.T) {
 	for _, bad := range []string{"repair=1", "udp=1&repair=0", "udp=1&repair=1&repair=1"} {
 		if _, err := ParseLink(base + bad); err == nil {
 			t.Errorf("accepted %s", bad)
+		}
+	}
+}
+
+func TestContinuityUDPStream(t *testing.T) {
+	const base = "continuity://laptop@192.0.2.1:443?"
+	n, err := ParseLink(base + "udp=1&stream=1&ports=1&queue=1#Stream")
+	if err != nil || !n.Packet.UDPStream || !n.Packet.UDP || n.Packet.UDPRepair || !n.Packet.Extended || !n.Packet.QueueStart {
+		t.Fatalf("missing UDP stream options: %v", err)
+	}
+	n.Packet.UDP = false
+	if n.ValidateContinuity() == nil {
+		t.Fatal("accepted saved stream profile without UDP")
+	}
+	n.Packet.UDP, n.Packet.UDPRepair = true, true
+	if n.ValidateContinuity() == nil {
+		t.Fatal("accepted saved stream profile with repair")
+	}
+	for _, bad := range []string{"stream=1", "udp=1&stream=0", "udp=1&stream=1&stream=1", "udp=1&repair=1&stream=1"} {
+		if _, err := ParseLink(base + bad); err == nil {
+			t.Errorf("accepted %s", bad)
+		}
+	}
+	for _, legacy := range []string{"", "udp=1", "udp=1&repair=1"} {
+		n, err := ParseLink(base + legacy)
+		if err != nil || n.Packet.UDPStream {
+			t.Fatalf("changed existing option %q: %v", legacy, err)
+		}
+		b, err := json.Marshal(n.Packet)
+		if err != nil || bytes.Contains(b, []byte("udpStream")) {
+			t.Fatal("added a stream option to an existing profile", err)
 		}
 	}
 }

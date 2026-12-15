@@ -65,8 +65,12 @@ func printTunnel(w io.Writer, t api.Tunnel) {
 			fmt.Fprintln(w)
 		}
 		if udp := s.UDP; udp.Attempts > 0 {
-			fmt.Fprintf(w, "  UDP · %d/%d established · %d stalls · %d resumes · %d sent · %d received · %d local drops\n",
+			fmt.Fprintf(w, "  UDP · %d/%d established · %d stalls · %d resumes · %d sent · %d received · %d local drops",
 				udp.Established, udp.Attempts, udp.Stalls, udp.Resumes, udp.Sent, udp.Received, udp.LocalDrops)
+			if udp.StreamFlows > 0 {
+				fmt.Fprintf(w, " · %d stream flows", udp.StreamFlows)
+			}
+			fmt.Fprintln(w)
 			fmt.Fprintf(w, "      · %d flows with repair · %d parity frames · %d repair bytes · %d recovered · %d unpaired fragments\n",
 				udp.RepairFlows, udp.ParityReceived, udp.RepairBytesReceived, udp.Recovered, udp.UnpairedFragments)
 		}
