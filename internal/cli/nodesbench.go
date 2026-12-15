@@ -39,6 +39,7 @@ func (a *app) nodesBenchCmd() *cobra.Command {
 	var size int64
 	var repeat int
 	var timeout time.Duration
+	var reuse bool
 	cmd := &cobra.Command{
 		Use:   "bench <node> [node...] --url <https-url> --bytes <expected-size>",
 		Short: "Compare complete downloads over fresh connections without switching the tunnel",
@@ -65,6 +66,17 @@ func (a *app) nodesBenchCmd() *cobra.Command {
 			if t, err := a.client().Tunnel(ctx); err == nil && t.System != nil {
 				ours = t.System.Tun
 			}
+			if reuse && len(es) > 16 {
+				return usageError{fmt.Errorf("--reuse-engine supports at most 16 nodes")}
+			}
+			sessions := make([]*probe.Session, len(es))
+			defer func() {
+				for _, session := range sessions {
+					if session != nil {
+						session.Close()
+					}
+				}
+			}()
 			results := make([]benchmark, len(es))
 			for round := 0; round < repeat; round++ {
 				for j := range es {
@@ -74,12 +86,20 @@ func (a *app) nodesBenchCmd() *cobra.Command {
 					i := (round + j) % len(es)
 					b := &results[i]
 					b.Node = es[i].Name
-					n, up, err := (&system.Tunnel{}).ResolveUpstream(es[i].Node, ours)
 					var r probe.Result
-					if err != nil {
-						r.Error = err.Error()
-					} else {
-						r = probe.Download(ctx, n, target, timeout, up.Interface, size)
+					if sessions[i] == nil {
+						n, up, err := (&system.Tunnel{}).ResolveUpstream(es[i].Node, ours)
+						if err == nil && reuse {
+							sessions[i], err = probe.Open(n, up.Interface)
+						}
+						if err != nil {
+							r.Error = err.Error()
+						} else if !reuse {
+							r = probe.Download(ctx, n, target, timeout, up.Interface, size)
+						}
+					}
+					if sessions[i] != nil {
+						r = sessions[i].Download(ctx, target, timeout, size)
 					}
 					b.Samples = append(b.Samples, r)
 				}
@@ -90,7 +110,7 @@ func (a *app) nodesBenchCmd() *cobra.Command {
 			for i := range results {
 				results[i].summarize()
 			}
-			return a.ok(map[string]any{"results": results}, func(w io.Writer) {
+			return a.ok(map[string]any{"results": results, "reuseEngine": reuse}, func(w io.Writer) {
 				tw := table(w)
 				fmt.Fprintln(tw, "NODE\tCOMPLETE\tMEDIAN")
 				for _, b := range results {
@@ -104,6 +124,7 @@ func (a *app) nodesBenchCmd() *cobra.Command {
 			})
 		},
 	}
+	cmd.Flags().BoolVar(&reuse, "reuse-engine", false, "keep one engine per node across rounds, opening a new HTTPS connection each time")
 	cmd.Flags().StringVar(&target, "url", "", "HTTPS file to download")
 	cmd.Flags().Int64Var(&size, "bytes", 0, "expected response size in bytes")
 	cmd.Flags().IntVar(&repeat, "repeat", 3, "rounds per node")

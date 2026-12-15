@@ -2,9 +2,14 @@ package probe
 
 import (
 	"context"
+	"github.com/Mergemat/celare/internal/node"
 	"io"
+	"net"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -39,4 +44,68 @@ func TestDownload(t *testing.T) {
 			t.Errorf("unexpected result %+v", res)
 		}
 	}
+}
+
+// Reusing an engine must never turn this into an origin keep-alive test.
+func TestSessionDownloads(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !r.Close || r.Header.Get("Accept-Encoding") != "identity" {
+			t.Error("expected a fresh uncompressed request")
+		}
+		time.Sleep(3 * time.Millisecond)
+		if calls.Add(1) == 1 {
+			http.Redirect(w, r, "/retry", http.StatusFound)
+			return
+		}
+		io.WriteString(w, "abc")
+	}))
+	defer server.Close()
+	proxy, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Session{proxy: proxy}
+	get := func(n int64) Result { return s.Download(t.Context(), "http://origin.invalid/download", time.Second, n) }
+	for _, size := range []int64{0, -1, (1 << 30) + 1} {
+		if r := get(size); r.OK || r.Error == "" {
+			t.Fatal(r)
+		}
+	}
+	if r := get(3); r.OK || r.Status != 302 || r.HeadersMs == 0 {
+		t.Fatal(r)
+	}
+	for range 2 {
+		if r := get(3); !r.OK || r.Bytes != 3 || r.HeadersMs == 0 || r.HeadersMs > r.LatencyMs {
+			t.Fatal(r)
+		}
+	}
+	if calls.Load() != 3 {
+		t.Fatal(calls.Load())
+	}
+}
+
+func TestSessionClose(t *testing.T) {
+	n, err := node.ParseLink("trojan://example@127.0.0.1:443?security=tls&sni=node.example.test#Local")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(n, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := net.Listen("tcp", s.proxy.Host)
+	if err == nil {
+		l.Close()
+		s.Close()
+		t.Fatal("engine did not claim the listener")
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	l, err = net.Listen("tcp", s.proxy.Host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.Close()
 }

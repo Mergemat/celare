@@ -41,6 +41,17 @@ celare nodes bench main/Tokyo main/Osaka --url 'https://speed.cloudflare.com/__d
 
 This example downloads about 10 MB. Compare the completion count first. Median Mbit/s includes connection setup and successful downloads only. The JSON output includes individual attempts. The active tunnel stays up.
 
+By default Celare starts a private engine for each attempt. Add
+`--reuse-engine` to keep one engine per node for all rounds (up to 16
+nodes). Each HTTPS download still opens a fresh origin connection.
+Transports can reuse links to the gateway. The first sample includes
+any initial handshakes. An external local relay has its own connection
+pool in either mode. Restart the test after changing networks.
+
+In JSON, `headersMs` measures time to HTTP response headers and
+`latencyMs` covers the entire attempt, including any partial body.
+A timed-out transfer can have status 200. Check `ok` and `bytes`.
+
 ## MASQUE
 
 Import an Xray CONNECT-IP server using Celare's share link format, for example `masque://alice:password@vpn.example.org:443?alpn=h3#Home`. Use percent encoding for credentials. TLS is required. Choose `h3` (default, UDP) or `h2` (TCP). Optional `sni`, `host` and `path` override the TLS name, HTTP authority and request path. Treat share links as passwords.

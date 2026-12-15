@@ -27,6 +27,7 @@ const DefaultURL = "https://www.gstatic.com/generate_204"
 type Result struct {
 	OK        bool    `json:"ok"`
 	LatencyMs int64   `json:"latencyMs,omitempty"`
+	HeadersMs int64   `json:"headersMs,omitempty"`
 	Status    int     `json:"status,omitempty"`
 	Error     string  `json:"error,omitempty"`
 	Bytes     int64   `json:"bytes,omitempty"`
@@ -39,18 +40,42 @@ func Node(ctx context.Context, n node.Node, target string, timeout time.Duration
 	return measure(ctx, n, target, timeout, iface, 0)
 }
 
+func validateSize(size int64) error {
+	if size <= 0 || size > 1<<30 {
+		return errors.New("expected size must be 1 byte to 1 GiB")
+	}
+	return nil
+}
+
 // Download requires an exact, uncompressed response and times the entire transfer.
 func Download(ctx context.Context, n node.Node, target string, timeout time.Duration, iface string, size int64) Result {
-	if size <= 0 || size > 1<<30 {
-		return Result{Error: "expected size must be 1 byte to 1 GiB"}
+	if err := validateSize(size); err != nil {
+		return Result{Error: err.Error()}
 	}
 	return measure(ctx, n, target, timeout, iface, size)
 }
 
 func measure(ctx context.Context, n node.Node, target string, timeout time.Duration, iface string, size int64) Result {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
+	session, err := Open(n, iface)
 	if err != nil {
 		return Result{Error: err.Error()}
+	}
+	defer session.Close()
+	return session.fetch(ctx, target, timeout, size)
+}
+
+// Session keeps one private engine, bound to the original upstream, across
+// downloads. Each request uses a new SOCKS stream and origin connection.
+type Session struct {
+	engine *engine.Engine
+	proxy  *url.URL
+}
+
+// Open starts a private SOCKS listener. The caller must close the session.
+func Open(n node.Node, iface string) (*Session, error) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, err
 	}
 	port := l.Addr().(*net.TCPAddr).Port
 	l.Close()
@@ -58,15 +83,29 @@ func measure(ctx context.Context, n node.Node, target string, timeout time.Durat
 		Node: n, Default: config.Proxy, SOCKSPort: port, BindInterface: iface, LogLevel: "none",
 	})
 	if err != nil {
-		return Result{Error: err.Error()}
+		return nil, err
 	}
 	eng, err := engine.Start(cfg)
 	if err != nil {
+		return nil, err
+	}
+
+	proxyURL, _ := url.Parse(fmt.Sprintf("socks5://127.0.0.1:%d", port))
+	return &Session{engine: eng, proxy: proxyURL}, nil
+}
+
+func (s *Session) Close() error { return s.engine.Close() }
+
+// Download includes SOCKS, origin TLS, headers and complete body transfer.
+func (s *Session) Download(ctx context.Context, target string, timeout time.Duration, size int64) Result {
+	if err := validateSize(size); err != nil {
 		return Result{Error: err.Error()}
 	}
-	defer eng.Close()
-	proxyURL, _ := url.Parse(fmt.Sprintf("socks5://127.0.0.1:%d", port))
-	client := &http.Client{Timeout: timeout, Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL), DisableKeepAlives: true}}
+	return s.fetch(ctx, target, timeout, size)
+}
+
+func (s *Session) fetch(ctx context.Context, target string, timeout time.Duration, size int64) Result {
+	client := &http.Client{Timeout: timeout, Transport: &http.Transport{Proxy: http.ProxyURL(s.proxy), DisableKeepAlives: true}}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		return Result{Error: err.Error()}
@@ -90,7 +129,10 @@ func measure(ctx context.Context, n node.Node, target string, timeout time.Durat
 	}
 	defer resp.Body.Close()
 	if size > 0 {
-		return readDownload(resp, size, start, timeout)
+		headers := time.Since(start).Milliseconds()
+		result := readDownload(resp, size, start, timeout)
+		result.HeadersMs = headers
+		return result
 	}
 	return Result{OK: true, Status: resp.StatusCode, LatencyMs: time.Since(start).Milliseconds()}
 }
