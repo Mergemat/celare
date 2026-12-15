@@ -161,7 +161,18 @@ func TestEveryProtocolCarriesTraffic(t *testing.T) {
 				"inbounds":  []any{inbound},
 				"outbounds": []any{map[string]any{"protocol": "freedom", "settings": freedom}},
 			})
-			startServer(t, string(server))
+			if tc.client.Protocol == "hysteria2" && os.Getenv("CELARE_XRAY_SERVER") == "" {
+				// Xray's Hysteria server races its UDP cleanup ticker against
+				// connection shutdown (udpSessionManager.clean and run).
+				// Reap this fixture before client cleanup closes the connection.
+				p, err := startProcess(t, server)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer p.Close()
+			} else {
+				startServer(t, string(server))
+			}
 
 			tc.client.Address, tc.client.Port = "127.0.0.1", port
 			if tc.hop {
