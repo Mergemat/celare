@@ -171,6 +171,9 @@ func startPacket(p PacketPlan, dev *os.File, binary, configDir string, cred *sys
 		"dns_link_local":     true,
 		"stats":              p.Tun != "",
 	}
+	if p.Node.Packet.Extended {
+		cfg["extended_ports"] = true
+	}
 	cmd := exec.Command(binary, "--managed")
 	cmd.Dir = "/"
 	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: cred}

@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"os"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -32,14 +33,15 @@ import (
 // host network dialer. The child uses the same interface binding, credentials
 // and gateway permission checks as a live connection.
 type PacketProbe struct {
-	ctx     context.Context
-	cancel  context.CancelFunc
-	core    PacketEngine
-	wire    *os.File
-	stack   *stack.Stack
-	nic     *channel.Endpoint
-	workers sync.WaitGroup
-	once    sync.Once
+	extended bool
+	ctx      context.Context
+	cancel   context.CancelFunc
+	core     PacketEngine
+	wire     *os.File
+	stack    *stack.Stack
+	nic      *channel.Endpoint
+	workers  sync.WaitGroup
+	once     sync.Once
 }
 
 func OpenPacketProbe(spec daemon.Spec, iface, dir string) (*PacketProbe, error) {
@@ -74,7 +76,7 @@ func openPacketProbe(plan PacketPlan, dir, binary string) (*PacketProbe, error) 
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s := stack.New(stack.Options{NetworkProtocols: []stack.NetworkProtocolFactory{ipv4.NewProtocol, ipv6.NewProtocol}, TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol}})
-	p := &PacketProbe{ctx: ctx, cancel: cancel, core: core, wire: wire, stack: s, nic: channel.New(512, 1500, "")}
+	p := &PacketProbe{extended: plan.Node.Packet.Extended, ctx: ctx, cancel: cancel, core: core, wire: wire, stack: s, nic: channel.New(512, 1500, "")}
 	if e := s.CreateNIC(1, p.nic); e != nil {
 		p.Close()
 		return nil, errors.New(e.String())
@@ -187,13 +189,11 @@ func (p *PacketProbe) DialContext(parent context.Context, network, addr string) 
 	stop := context.AfterFunc(p.ctx, cancel)
 	defer stop()
 	host, port, err := net.SplitHostPort(addr)
-	if err != nil || network != "tcp" || port != "443" && port != "80" {
-		return nil, errors.New("continuity probes require TCP port 80 or 443")
+	n, parseErr := strconv.ParseUint(port, 10, 16)
+	if err != nil || network != "tcp" || parseErr != nil || n == 0 || n == 53 || strconv.FormatUint(n, 10) != port || !p.extended && n != 443 && n != 80 {
+		return nil, errors.New("invalid or disabled continuity probe port")
 	}
-	target := uint16(443)
-	if port == "80" {
-		target = 80
-	}
+	target := uint16(n)
 	if ip, e := netip.ParseAddr(host); e == nil {
 		return p.dialIP(ctx, ip, target)
 	}

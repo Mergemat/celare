@@ -48,6 +48,7 @@ func TestManagedPacketDriver(t *testing.T) {
 	defer dev.Close()
 	var cfg struct {
 		Identity, Remote string
+		Extended         bool   `json:"extended_ports"`
 		Certificate      string `json:"server_certificate"`
 	}
 	b, err := os.ReadFile(file)
@@ -61,7 +62,11 @@ func TestManagedPacketDriver(t *testing.T) {
 	if err != nil || !net.ParseIP(host).IsLoopback() {
 		t.Fatal("requires a local gateway")
 	}
-	n, err := node.ParseLink("continuity://test@" + cfg.Remote + "?udp=1&queue=1#local")
+	opts := "?udp=1&queue=1"
+	if cfg.Extended {
+		opts += "&ports=1"
+	}
+	n, err := node.ParseLink("continuity://test@" + cfg.Remote + opts + "#local")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +178,17 @@ func verifyPacketProbe(t *testing.T, n node.Node, dir string) {
 	defer p.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
 	defer cancel()
-	for _, host := range []string{"1.1.1.1:443", "[2606:4700:4700::1111]:443"} {
+	hosts := []string{"1.1.1.1:443", "[2606:4700:4700::1111]:443"}
+	if n.Packet.Extended {
+		hosts = append(hosts, "1.1.1.1:22", "[2606:4700:4700::1111]:8443")
+	}
+	for _, host := range []string{"1.1.1.1:53", "1.1.1.1:0", "1.1.1.1:65536", "1.1.1.1:25"} {
+		if c, err := p.DialContext(ctx, "tcp", host); err == nil {
+			c.Close()
+			t.Fatalf("probe accepted %s", host)
+		}
+	}
+	for _, host := range hosts {
 		c, err := p.DialContext(ctx, "tcp", host)
 		if err != nil {
 			t.Fatal(err)

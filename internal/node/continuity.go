@@ -12,6 +12,7 @@ const Continuity = "continuity"
 // A manual link names an existing device identity. It cannot supply a
 // filesystem path, a private key or a command for the service to run.
 type PacketOptions struct {
+	Extended   bool   `json:"extended,omitempty"`
 	Alternate  string `json:"alternate,omitempty"`
 	UDP        bool   `json:"udp,omitempty"`
 	QueueStart bool   `json:"queueStart,omitempty"`
@@ -28,11 +29,21 @@ func continuityLink(u *url.URL, port int) (Node, error) {
 		return Node{}, errors.New("continuity links may not contain passwords")
 	}
 	for key, values := range q {
-		if len(values) != 1 || values[0] == "" || (key != "alt" && !((key == "udp" || key == "queue") && values[0] == "1")) {
+		if len(values) != 1 || values[0] == "" {
 			return Node{}, errors.New("invalid continuity option")
 		}
+		switch key {
+		case "alt":
+		case "udp", "queue", "ports":
+			if values[0] != "1" {
+				return Node{}, errors.New("continuity switches require 1")
+			}
+		default:
+			return Node{}, errors.New("unknown continuity option")
+		}
 	}
-	n := Node{Name: u.Fragment, Address: u.Hostname(), Port: port, Protocol: Continuity, Username: u.User.Username(), Packet: PacketOptions{Alternate: q.Get("alt"), UDP: q.Get("udp") == "1", QueueStart: q.Get("queue") == "1"}}
+	n := Node{Name: u.Fragment, Address: u.Hostname(), Port: port, Protocol: Continuity, Username: u.User.Username(),
+		Packet: PacketOptions{Alternate: q.Get("alt"), UDP: q.Get("udp") == "1", QueueStart: q.Get("queue") == "1", Extended: q.Get("ports") == "1"}}
 	if err := n.ValidateContinuity(); err != nil {
 		return Node{}, err
 	}

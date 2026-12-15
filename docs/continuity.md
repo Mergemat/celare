@@ -9,11 +9,18 @@ gateway over the selected uplink. No loopback proxy is required.
 
 Use a configuration with default `proxy`, no split rules and one public
 IP-based DoH URL such as the default `https://1.1.1.1/dns-query`.
-The core forwards public web connections on TCP ports 80 and 443.
-UDP on 443 is opt-in and requires a gateway grant. Other ports may fail.
-This is unsuitable for a session that depends on SSH or arbitrary TCP
-or UDP ports. The host can still send traffic outside utun through other
-routes. This integration has no kill switch.
+By default the core forwards public TCP connections on ports 80 and 443.
+UDP on 443 is opt-in and requires a gateway grant.
+Use `ports=1` to request additional destination ports for this device.
+For example, a gateway policy with `"web":true`, `"udp":true`,
+`"tcp_ports":"22,8443"` and `"udp_ports":"3478-3481"` accepts
+`continuity://laptop@192.0.2.10:443?udp=1&ports=1#Lab`.
+The link selects the device grant. Only the gateway can expand it.
+The UDP list also needs `udp=1`. If the gateway supplies no additional
+ports or changes the lists during startup, the connection fails.
+Port 53 stays reserved for tunnel DNS. ICMP is unsupported.
+
+The host can still send traffic outside utun through other routes. This integration has no kill switch.
 
 ## Local setup
 
@@ -67,6 +74,6 @@ COUNT=20 sh docs/test-packet-core.sh ../continuity
 
 This uses the two local checkouts, synthetic addresses and loopback
 fixtures. It exercises the launcher, readiness checks, TCP recovery,
-concurrent UDP flows, probe shutdown and unexpected child exit. Route
+default and extended ports, concurrent UDP flows, probe shutdown and unexpected child exit. Route
 and DNS operations are simulated. The test does not install binaries or
 validate a real privileged utun or the launchd privilege drop.
