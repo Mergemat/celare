@@ -8,15 +8,20 @@ import (
 	"strings"
 )
 
+const LocalQueueALPN = "socks-queue/1"
 const LocalSOCKS = "localsocks"
 
 func localSOCKS(u *url.URL, port int) (Node, error) {
 	q, err := url.ParseQuery(u.RawQuery)
-	if err != nil || u.User != nil || u.Path != "" || len(q) != 1 || len(q["pcs"]) != 1 {
-		return Node{}, errors.New("local SOCKS links accept only a pcs certificate pin")
+	queued := len(q) == 2 && len(q["queue"]) == 1 && q.Get("queue") == "1"
+	if err != nil || u.User != nil || u.Path != "" || (!queued && len(q) != 1) || len(q["pcs"]) != 1 {
+		return Node{}, errors.New("local SOCKS links require a pcs certificate pin and optionally queue=1")
 	}
 	n := Node{Protocol: LocalSOCKS, Name: u.Fragment, Address: u.Hostname(), Port: port,
 		Security: Security{Type: "tls", PinnedPeerCertSHA256: []string{strings.ToLower(q.Get("pcs"))}}}
+	if queued {
+		n.Security.ALPN = []string{LocalQueueALPN}
+	}
 	if _, err := n.LocalPin(); err != nil {
 		return Node{}, err
 	}
@@ -29,6 +34,9 @@ func (n Node) LocalPin() ([32]byte, error) {
 	ip, err := netip.ParseAddr(n.Address)
 	if n.Protocol != LocalSOCKS || err != nil || !ip.IsLoopback() || ip.Zone() != "" || ip.Is4In6() || n.Port < 1 || n.Port > 65535 {
 		return pin, errors.New("local SOCKS requires a loopback IP and port")
+	}
+	if a := n.Security.ALPN; len(a) != 0 && (len(a) != 1 || a[0] != LocalQueueALPN) {
+		return pin, errors.New("invalid local SOCKS protocol")
 	}
 	pins := n.Security.PinnedPeerCertSHA256
 	if n.Security.Type != "tls" || n.Security.AllowInsecure || len(pins) != 1 || len(pins[0]) != 64 {

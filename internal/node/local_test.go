@@ -35,3 +35,23 @@ func TestLocalSOCKS(t *testing.T) {
 		}
 	}
 }
+
+func TestQueuedLocalSOCKS(t *testing.T) {
+	link := "localsocks://127.0.0.1:15890?pcs=" + strings.Repeat("ab", 32)
+	n, err := node.ParseLink(link + "&queue=1")
+	if err != nil || len(n.Security.ALPN) != 1 || n.Security.ALPN[0] != node.LocalQueueALPN {
+		t.Fatal("missing explicit queue negotiation", err)
+	}
+	if nodes, _ := node.ParseSubscription([]byte(link + "&queue=1")); len(nodes) != 0 {
+		t.Fatal("remote queued service")
+	}
+	n.Security.ALPN = []string{"h2"}
+	if _, err := n.LocalPin(); err == nil {
+		t.Fatal("unsupported local ALPN")
+	}
+	for _, suffix := range []string{"&queue", "&queue=0", "&queue=2", "&queue=1&queue=1", "&queue=1&extra=1", "&alpn=socks-queue/1"} {
+		if _, err := node.ParseLink(link + suffix); err == nil {
+			t.Fatal("invalid queue option", suffix)
+		}
+	}
+}

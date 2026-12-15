@@ -136,7 +136,7 @@ func Outbound(n node.Node, tag string) (OutboundObject, error) {
 		out.Settings = server{Address: n.Address, Port: n.Port}
 		// Use the Go TLS hello on loopback so Ed25519 local certificates work.
 		out.StreamSettings = &StreamSettings{Network: "raw", Security: "tls", TLSSettings: &TLSSettings{
-			Fingerprint: "hellogolang", ServerName: n.Address, PinnedPeerCertSHA256: hex.EncodeToString(pin[:]),
+			ALPN: n.Security.ALPN, Fingerprint: "hellogolang", ServerName: n.Address, PinnedPeerCertSHA256: hex.EncodeToString(pin[:]),
 		}}
 		return out, nil
 	case "trojan":

@@ -22,9 +22,13 @@ func CheckLocalSOCKS(n node.Node) error {
 		return err
 	}
 	cfg := &tls.Config{
+		NextProtos:         n.Security.ALPN,
 		MinVersion:         tls.VersionTLS13,
 		InsecureSkipVerify: true, // custom trust root below, no public CA fallback
 		VerifyConnection: func(state tls.ConnectionState) error {
+			if len(n.Security.ALPN) > 0 && state.NegotiatedProtocol != node.LocalQueueALPN {
+				return errors.New("local service did not negotiate queued connect")
+			}
 			if len(state.PeerCertificates) != 1 || sha256.Sum256(state.PeerCertificates[0].Raw) != pin {
 				return errors.New("local SOCKS certificate mismatch")
 			}

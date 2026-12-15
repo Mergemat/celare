@@ -54,3 +54,14 @@ sh docs/test-local-socks.sh /path/to/companion
 The companion fixture redirects both numerical destinations to test
 servers on loopback. The test creates temporary keys and does not edit
 a user profile, install a daemon, change routes or use a public endpoint.
+
+## Queued TCP on port 443
+
+A manually added link may include `&queue=1` when the companion
+supports the loopback TLS protocol `socks-queue/1`. Celare requires this
+ALPN during preflight and offers it on the pinned local connection.
+On TCP port 443, success may then acknowledge a local queue while the
+companion is still opening the destination. A subsequent refusal closes
+the connection. Keep the default link if your application depends on
+the remote connection result in the SOCKS reply. UDP and other TCP
+ports keep the original behavior. Subscriptions cannot enable this mode.

@@ -53,6 +53,22 @@ func TestLocalSOCKSCompanion(t *testing.T) {
 		t.Fatal("wrong TCP response", err)
 	}
 	t.Log("TCP response verified")
+	if len(n.Security.ALPN) > 0 {
+		// The local fixture serves synthetic HTTP on both ports. No real IP traffic.
+		queued, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://1.1.1.1:443/", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := appClient(apps).Do(queued)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(io.LimitReader(res.Body, 128))
+		res.Body.Close()
+		if err != nil || string(body) != "proxied" {
+			t.Fatal("bad queued reply", err)
+		}
+	}
 	c, err := apps.DialContext(ctx, "udp", "1.1.1.1:443")
 	if err != nil {
 		t.Fatal(err)
