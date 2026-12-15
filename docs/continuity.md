@@ -55,7 +55,10 @@ celare nodes test Lab
 
 The device name is 1–48 letters, digits, underscores or hyphens and
 starts with a letter or digit. Optional `alt` specifies another address
-family on the same gateway. Optional `queue=1` enables combined opens on
+family on the same gateway. With an updated core, UDP handshakes
+start 100 ms apart if the first address is silent. New flows prefer
+the last successful attachment. Upgrade the gateway as well to keep
+a single session slot when an opening response is lost. Optional `queue=1` enables combined opens on
 warm TCP/443 paths. Use `celare nodes bench` for downloads. Both CLI
 checks run a disposable user-owned packet device without changing the
 system network. Run them as the device owner. Throughput includes the
@@ -74,6 +77,9 @@ COUNT=20 sh docs/test-packet-core.sh ../continuity
 
 This uses the two local checkouts, synthetic addresses and loopback
 fixtures. It exercises the launcher, readiness checks, TCP recovery,
-default and extended ports, concurrent UDP flows, probe shutdown and unexpected child exit. Route
-and DNS operations are simulated. The test does not install binaries or
+default and extended ports, concurrent UDP flows, probe shutdown and
+unexpected child exit. A dual-stack case keeps the IPv6 route present
+while the primary gateway stays silent. It checks actual TCP and UDP
+delivery through the IPv4 backup. Route and DNS operations are simulated.
+The test does not install binaries or
 validate a real privileged utun or the launchd privilege drop.

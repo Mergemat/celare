@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -48,6 +49,7 @@ func TestManagedPacketDriver(t *testing.T) {
 	defer dev.Close()
 	var cfg struct {
 		Identity, Remote string
+		Alternate        string `json:"alternate_remote"`
 		Extended         bool   `json:"extended_ports"`
 		Certificate      string `json:"server_certificate"`
 	}
@@ -63,6 +65,13 @@ func TestManagedPacketDriver(t *testing.T) {
 		t.Fatal("requires a local gateway")
 	}
 	opts := "?udp=1&queue=1"
+	if cfg.Alternate != "" {
+		other, _, err := net.SplitHostPort(cfg.Alternate)
+		if err != nil || !net.ParseIP(other).IsLoopback() {
+			t.Fatal("requires a local backup")
+		}
+		opts += "&alt=" + url.QueryEscape(cfg.Alternate)
+	}
 	if cfg.Extended {
 		opts += "&ports=1"
 	}
@@ -81,10 +90,21 @@ func TestManagedPacketDriver(t *testing.T) {
 		}
 	}
 	tunnel := simulatedTunnel(t)
+	if cfg.Alternate != "" {
+		tunnel.Routes = func() ([]netconf.Route, error) {
+			return []netconf.Route{
+				{Interface: "lo0", Gateway: "127.0.0.1", Scoped: true},
+				{Interface: "lo0", Gateway: "::1", IPv6: true, Scoped: true},
+			}, nil
+		}
+	}
 	lost := make(chan struct{})
 	tunnel.OnEngineExit = func() { close(lost) }
 	var process PacketEngine
 	tunnel.StartPacket = func(plan PacketPlan) (PacketEngine, error) {
+		if plan.Node.Address != host || plan.Node.Packet.Alternate != cfg.Alternate {
+			return nil, errors.New("packet fixture did not preserve configured gateway order")
+		}
 		process, err = startPacket(plan, dev, os.Getenv("CELARE_PACKET_BINARY"), dir, nil)
 		return process, err
 	}

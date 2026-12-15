@@ -16,4 +16,4 @@ DRIVER
 chmod 700 "$tmp/driver"
 cd "$companion"
 go build -o "$tmp/core" ./cmd/continuity-core
-GORACE=atexit_sleep_ms=0 CONTINUITY_CORE_BINARY="$tmp/driver" go test -race -count="${COUNT:-1}" -timeout=180s -v -run '^Test(Extended)?PacketProcess$' ./cmd/continuity-core
+GORACE=atexit_sleep_ms=0 CONTINUITY_CORE_BINARY="$tmp/driver" go test -race -count="${COUNT:-1}" -timeout=180s -v -run '^Test(Extended|Failover)?PacketProcess$' ./cmd/continuity-core
