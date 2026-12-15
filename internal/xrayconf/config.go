@@ -129,6 +129,10 @@ func Config(p Plan) ([]byte, error) {
 	direct := OutboundObject{Tag: tagDirect, Protocol: "freedom"}
 	if p.BindInterface != "" {
 		for _, o := range []*OutboundObject{&proxy, &direct} {
+			// The companion owns the physical uplink. Its control socket stays on loopback.
+			if o == &proxy && p.Node.Protocol == node.LocalSOCKS {
+				continue
+			}
 			if o.StreamSettings == nil {
 				o.StreamSettings = &StreamSettings{}
 			}
@@ -162,6 +166,11 @@ func Config(p Plan) ([]byte, error) {
 		cfg.Routing.DomainStrategy = "IPIfNonMatch"
 	}
 	sniff := sniffingFor(p.Rules)
+	// Local UDP relays may require literal addresses. Keep the destination
+	// intact even when an HTTP, TLS or QUIC name is available for routing.
+	if p.Node.Protocol == node.LocalSOCKS {
+		sniff.RouteOnly = true
+	}
 	var dnsRules []routingRule
 	var servers []any
 	for i, r := range p.Rules {

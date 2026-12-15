@@ -4,6 +4,12 @@ import Testing
 
 @MainActor
 struct MenuLogicTests {
+    @Test func localSOCKSLinkAndDisplayName() {
+        let link = "localsocks://127.0.0.1:19080?pcs=" + String(repeating: "12", count: 32)
+        #expect(Links.find(in: link) == [link])
+        #expect(Names.protocol("localsocks") == "Local SOCKS5")
+    }
+
     @Test func masqueLinkAndDisplayName() {
         let link = "masque://user:pass@[2001:db8::1]:443?alpn=h2#Home"
         #expect(Links.find(in: link) == [link])

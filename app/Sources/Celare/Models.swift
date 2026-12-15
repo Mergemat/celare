@@ -102,6 +102,7 @@ enum Names {
         case "trojan": "Trojan"
         case "shadowsocks", "ss": "Shadowsocks"
         case "hysteria2", "hy2": "Hysteria2"
+        case "localsocks": "Local SOCKS5"
         case "masque": "MASQUE"
         case "wireguard": "WireGuard"
         default: p

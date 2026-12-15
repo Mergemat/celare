@@ -26,6 +26,9 @@ Rules live in `~/.config/celare/config.toml`, which you can edit by hand.
 
 For public endpoints, Xray requires TLS or another supported encryption method for VLESS and a secure transport for Trojan. Plaintext links to public endpoints will fail.
 
+For a separate local transport, add a [pinned SOCKS5 service](docs/local-socks.md)
+manually. Its process manages the physical uplink and stays outside Celare.
+
 ## Compare nodes
 
 Right-click a node and select **Test Download via Cloudflare (3 MB)** for three 1 MB transfers. The result stays in the context menu and tooltip for this session. This runs only on request.

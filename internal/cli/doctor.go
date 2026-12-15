@@ -119,7 +119,11 @@ func (a *app) doctorCmd() *cobra.Command {
 				add("network", "fail", err.Error(), "connect Wi-Fi or Ethernet")
 			} else {
 				add("network", "ok", fmt.Sprintf("celare's traffic leaves by %s", up.Interface), "")
-				if system.UsesTCP(n) {
+				if n.Protocol == node.LocalSOCKS {
+					if err := system.CheckLocalSOCKS(n); err != nil {
+						add("upstream", "fail", err.Error(), "start the local SOCKS service and verify its certificate pin")
+					}
+				} else if system.UsesTCP(n) {
 					if err := system.DialBound(n.Address, n.Port, up.Interface); err != nil {
 						add("upstream", "fail", fmt.Sprintf("server %s:%d can't be reached over %s: %v", n.Address, n.Port, up.Interface, err), "check your network or the VPN that owns "+up.Interface)
 					}

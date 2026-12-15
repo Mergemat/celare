@@ -127,6 +127,18 @@ type server struct {
 func Outbound(n node.Node, tag string) (OutboundObject, error) {
 	out := OutboundObject{Tag: tag, Protocol: n.Protocol}
 	switch n.Protocol {
+	case node.LocalSOCKS:
+		pin, err := n.LocalPin()
+		if err != nil {
+			return OutboundObject{}, err
+		}
+		out.Protocol = "socks"
+		out.Settings = server{Address: n.Address, Port: n.Port}
+		// Use the Go TLS hello on loopback so Ed25519 local certificates work.
+		out.StreamSettings = &StreamSettings{Network: "raw", Security: "tls", TLSSettings: &TLSSettings{
+			Fingerprint: "hellogolang", ServerName: n.Address, PinnedPeerCertSHA256: hex.EncodeToString(pin[:]),
+		}}
+		return out, nil
 	case "trojan":
 		out.Settings = server{Address: n.Address, Port: n.Port, Password: n.Password}
 	case "vless":

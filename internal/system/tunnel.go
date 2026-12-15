@@ -301,6 +301,9 @@ func (t *Tunnel) Start(s daemon.Spec) error {
 // reach checks the server the way Xray dials it, where that can be
 // checked (TCP).
 func (t *Tunnel) reach(n node.Node, iface string) error {
+	if n.Protocol == node.LocalSOCKS {
+		return CheckLocalSOCKS(n)
+	}
 	if !UsesTCP(n) || t.CanReach == nil {
 		return nil
 	}

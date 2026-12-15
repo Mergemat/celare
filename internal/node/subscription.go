@@ -2,6 +2,7 @@ package node
 
 import (
 	"bytes"
+	"errors"
 	"strings"
 )
 
@@ -30,6 +31,9 @@ func ParseSubscription(body []byte) ([]Node, []LineProblem) {
 			continue
 		}
 		n, err := ParseLink(line)
+		if n.Protocol == LocalSOCKS {
+			err = errors.New("local SOCKS links must be added manually")
+		}
 		if err != nil {
 			problems = append(problems, LineProblem{Line: i + 1, Err: err})
 			continue

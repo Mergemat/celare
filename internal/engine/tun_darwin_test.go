@@ -230,6 +230,11 @@ type utun struct {
 // startTUNWire also returns the apps' end of the utun, for raw packets.
 func startTUNWire(t testing.TB, serverPort int) (*wireguard.Net, *utun) {
 	t.Helper()
+	return startNodeTUN(t, node.Node{Protocol: "vless", Address: "127.0.0.1", Port: serverPort, UUID: testUUID, Encryption: "none"}, "")
+}
+
+func startNodeTUN(t testing.TB, upstream node.Node, iface string) (*wireguard.Net, *utun) {
+	t.Helper()
 	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_DGRAM, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -242,10 +247,7 @@ func startTUNWire(t testing.TB, serverPort int) (*wireguard.Net, *utun) {
 	t.Cleanup(func() { unix.Close(fds[0]) })
 	t.Setenv("XRAY_TUN_FD", strconv.Itoa(fds[0]))
 	cfg, err := xrayconf.Config(xrayconf.Plan{
-		Node: node.Node{
-			Protocol: "vless", Address: "127.0.0.1", Port: serverPort,
-			UUID: testUUID, Encryption: "none",
-		},
+		Node: upstream, BindInterface: iface,
 		Default: config.Proxy,
 		DNS:     []string{"1.1.1.1"},
 		TUN:     &xrayconf.TUN{Name: "utun99", MTU: 1500},

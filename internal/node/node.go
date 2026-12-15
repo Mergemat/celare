@@ -107,6 +107,9 @@ func ParseLink(uri string) (Node, error) {
 	if err != nil {
 		return Node{}, fmt.Errorf("share link has invalid port %q", u.Port())
 	}
+	if u.Scheme == LocalSOCKS {
+		return localSOCKS(u, port)
+	}
 	q := u.Query()
 	mtu, err := optionalInt(q, "mtu")
 	if err != nil {

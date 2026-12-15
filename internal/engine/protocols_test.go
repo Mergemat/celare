@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -57,7 +58,13 @@ func TestEveryProtocolCarriesTraffic(t *testing.T) {
 		// server's port.
 		hop bool
 	}
+	local := selfSignedCert(t, "127.0.0.1")
 	cases := []protocolCase{
+		{
+			name:    "local SOCKS TLS",
+			inbound: `{"protocol":"socks","settings":{"auth":"noauth"},"streamSettings":{"network":"raw","security":"tls","tlsSettings":{"certificates":[{"certificate":` + jsonLines(local.certPEM) + `,"key":` + jsonLines(local.keyPEM) + `}]}}}`,
+			client:  node.Node{Protocol: node.LocalSOCKS, Security: node.Security{Type: "tls", PinnedPeerCertSHA256: []string{local.pin}}},
+		},
 		{
 			name: "vless reality vision",
 			inbound: `{"protocol": "vless", "settings": {"clients": [{"id": "` + testUUID + `", "flow": "xtls-rprx-vision"}], "decryption": "none"},
@@ -246,6 +253,10 @@ func selfSignedCert(t *testing.T, host string) testCert {
 		NotAfter:     time.Now().Add(time.Hour),
 		KeyUsage:     x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		tmpl.DNSNames = nil
+		tmpl.IPAddresses = []net.IP{ip}
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
 	if err != nil {
