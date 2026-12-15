@@ -44,6 +44,7 @@ app: cli
 	rm -rf $(APP)
 	mkdir -p $(APP)/Contents/MacOS $(APP)/Contents/Resources
 	cp "$$(cd app && swift build $(SDK_FLAGS) -c release --arch arm64 --arch x86_64 --show-bin-path)/Celare" $(APP)/Contents/MacOS/Celare
+	bash packaging/strip-swift-rpaths.sh "$(APP)/Contents/MacOS/Celare"
 	# SwiftPM stamps the deployment target as the SDK version, and macOS
 	# then draws the app in its old look (smaller corners, old controls).
 	vtool -set-build-version macos $(MACOSX_DEPLOYMENT_TARGET) $(SDK_VERSION) -replace \
