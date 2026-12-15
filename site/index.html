@@ -4,197 +4,287 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>celare · A VPN your agents can drive</title>
-<meta name="description" content="A macOS VPN client for VLESS, VMess, Trojan, Shadowsocks, Hysteria2 and WireGuard. Every change can undo itself, so an agent can switch servers over the connection it depends on.">
+<meta name="description" content="Tell your agent what needs to work. With Celare for macOS, it can set up direct routes, test servers and switch your VPN for you.">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="celare">
 <meta property="og:url" content="https://celare.omarov.sh/">
 <meta property="og:title" content="celare · A VPN your agents can drive">
-<meta property="og:description" content="A macOS VPN client for VLESS, VMess, Trojan, Shadowsocks, Hysteria2 and WireGuard. Every change can undo itself, so an agent can switch servers over the connection it depends on.">
+<meta property="og:description" content="Tell your agent what needs to work. With Celare for macOS, it can set up direct routes, test servers and switch your VPN for you.">
 <meta property="og:image" content="https://celare.omarov.sh/og.png?v=2">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="A VPN your agents can drive. brew install --cask mergemat/tap/celare">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="celare · A VPN your agents can drive">
-<meta name="twitter:description" content="A macOS VPN client for VLESS, VMess, Trojan, Shadowsocks, Hysteria2 and WireGuard. Every change can undo itself, so an agent can switch servers over the connection it depends on.">
+<meta name="twitter:description" content="Tell your agent what needs to work. With Celare for macOS, it can set up direct routes, test servers and switch your VPN for you.">
 <meta name="twitter:image" content="https://celare.omarov.sh/og.png?v=2">
 <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%2064%2064%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22g%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%220%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22%234A75E0%22/%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%23122E7A%22/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect%20x%3D%222%22%20y%3D%222%22%20width%3D%2260%22%20height%3D%2260%22%20rx%3D%2214%22%20fill%3D%22url%28%23g%29%22/%3E%3Cg%20transform%3D%22translate%2812%2012%29%20scale%281.6667%29%22%3E%3Cpath%20fill%3D%22none%22%20stroke%3D%22%23fff%22%20stroke-width%3D%223.2%22%20stroke-linecap%3D%22round%22%20d%3D%22M18.51%2017.46A8.5%208.5%200%201%201%2018.51%206.54%22/%3E%3Ccircle%20cx%3D%2212%22%20cy%3D%2212%22%20r%3D%222.6%22%20fill%3D%22%23fff%22/%3E%3C/g%3E%3C/svg%3E">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
 <style>
   :root {
-    --bg: #ECEFF4;
-    --surface: #FAFAFC;
-    --ink: #1D1D1F;
-    --muted: #6E6E73;
-    --blue-top: #406BDB;
-    --blue-bottom: #17338C;
-    --blue-dot: #4D80F2;
-    --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
-    --mono: ui-monospace, "SF Mono", Menlo, monospace;
+    --blue: #2055dc;
+    --ink: #14161b;
+    --muted: #606571;
+    --paper: #fdfdfb;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+    color: var(--ink);
+    background: var(--paper);
+    -webkit-font-smoothing: antialiased;
   }
   * { box-sizing: border-box; }
-  html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: var(--sans); -webkit-font-smoothing: antialiased; }
+  body {
+    margin: auto;
+    min-height: 100vh;
+    min-height: 100svh;
+    max-width: 1400px;
+    padding: clamp(18px, 4vh, 48px) 5vw;
+    display: grid;
+    grid-template-rows: auto 1fr auto;
+  }
   a { color: inherit; text-decoration: none; }
+  button { cursor: pointer; color: inherit; font: inherit; padding: 0; background: none; border: none; }
+  :focus-visible { outline: 3px solid var(--blue); outline-offset: 4px; }
+  header, nav, a, button, .controls, footer { display: flex; align-items: center; justify-content: center; }
+  header { justify-content: space-between; line-height: 1; }
+  .logo { gap: 7px; font-size: 26px; letter-spacing: -.038em; font-weight: 700; }
+  .logo svg { color: var(--blue); width: 33px; }
+  nav { gap: 28px; font-size: 15px; font-weight: 550; }
+  nav a { gap: 7px; }
+  /* Align the visible lettering and asymmetric icons to the center of the row. */
+  .logo span { transform: translateY(-.08em); }
+  nav a > span { transform: translateY(-.055em); }
+  .github svg { transform: translateY(.03em); }
+  .download svg { transform: translateY(-.075em); }
+  .github:hover { color: var(--blue); }
+  .download { color: white; background: var(--ink); border-radius: 24px; padding: 12px 21px; }
+  .download:hover { background: var(--blue); }
 
-  .page { min-height: 100vh; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr auto; padding: 24px; }
-  nav, footer { width: 100%; max-width: 920px; margin: 0 auto; display: flex; justify-content: space-between; align-items: center; font-size: 13px; color: var(--muted); }
-  nav .mark { display: flex; align-items: center; gap: 7px; color: var(--ink); font-weight: 600; font-size: 14px; }
-  nav .mark svg { width: 14px; height: 14px; color: var(--blue-dot); }
-  nav .links { display: flex; gap: 20px; }
-  nav .links a:hover { color: var(--ink); }
-
-  /* Two containers, same surface, same height. */
-  main { align-self: center; width: 100%; max-width: 920px; margin: 0 auto; padding: 32px 0;
-         display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 20px; align-items: stretch; }
-  main > * { min-width: 0; }
-  .card {
-    background: var(--surface); border-radius: 14px; padding: 28px;
-    box-shadow: 0 0 0 .5px rgba(0,0,0,.12), 0 16px 40px -18px rgba(20,30,70,.25), 0 1px 3px rgba(0,0,0,.04);
+  main { align-self: center; padding: 32px 0; }
+  h1 { text-align: center; font-size: clamp(48px, 5.4vw, 82px); line-height: 1.03; font-weight: 650; letter-spacing: -.033em; word-spacing: .035em; margin: 0; }
+  .note { display: block; width: 174px; margin: 12px auto 10px; color: var(--blue); transform: rotate(-5deg); }
+  .demo {
+    max-width: 1060px;
+    margin: auto;
+    display: grid;
+    grid-template-columns: 24% 1fr 24%;
+    align-items: center;
   }
-
-  .hero { display: flex; flex-direction: column; justify-content: space-between; gap: 24px; }
-  h1 { font-size: 44px; line-height: 1.04; letter-spacing: -0.03em; font-weight: 700; margin: 0 0 14px; text-wrap: balance; }
-  .lede { font-size: 16px; line-height: 1.5; color: var(--muted); margin: 0; }
-
-  .bar-primary {
-    position: relative; overflow: hidden; border: 0; color: #fff; cursor: pointer;
-    background: linear-gradient(var(--blue-top), var(--blue-bottom));
-    box-shadow: inset 0 1px 0 rgba(255,255,255,.35), 0 0 0 .5px rgba(0,0,0,.35), 0 1px 1.5px rgba(0,0,0,.22);
+  .demo img { width: 100%; height: auto; }
+  .chat[aria-hidden="true"] { visibility: hidden; }
+  .chat { grid-area: 1/2; display: grid; gap: 17px; margin: 0 4%; font-size: clamp(18px, 1.55vw, 22px); line-height: 1.35; letter-spacing: -.006em; }
+  .chat p {
+    position: relative;
+    margin: 0;
+    padding: .84em 1.13em;
+    width: 77%;
+    min-height: 4.38em;
+    display: flex;
+    align-items: center;
+    border-radius: 1.22em;
+    background: #eceef2;
+    text-wrap: balance;
   }
-  .bar-primary:active { background: linear-gradient(var(--blue-bottom), var(--blue-top)); }
-  .install { display: flex; align-items: center; gap: 10px; width: 100%; height: 42px; padding: 0 7px 0 14px; border-radius: 9px; font-family: var(--mono); font-size: 13.5px; text-align: left; }
-  .install .p { opacity: .55; }
-  .install code { flex: 1; min-width: 0; font-family: inherit; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .install .copy { display: flex; align-items: center; gap: 5px; font-family: var(--sans); font-size: 12px; font-weight: 600; padding: 5px 9px; border-radius: 6px; background: rgba(255,255,255,.14); }
-  .install .copy svg { width: 13px; height: 13px; }
-  .install.copied .copy { background: rgba(255,255,255,.32); }
-  .after { margin-top: 12px; font-size: 13px; color: var(--muted); }
-  .after a { color: var(--ink); text-decoration: underline; text-decoration-color: rgba(0,0,0,.2); text-underline-offset: 3px; }
-
-  /* The app's menu, as the second container. */
-  .menu { display: flex; flex-direction: column; padding: 16px; font-size: 12.5px; }
-  .dot { width: 6px; height: 6px; border-radius: 50%; flex: none; }
-  .menu .node { font-size: 17px; font-weight: 600; }
-  .dim { color: var(--muted); }
-  .menu .meta { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--muted); margin: 3px 0 14px; }
-  .pending { display: flex; gap: 6px; }
-  .keep { flex: 1; height: 30px; border-radius: 8px; display: flex; align-items: center; justify-content: center; gap: 6px; font-weight: 600; cursor: default; }
-  .keep::before { content: ""; position: absolute; inset: 0 auto 0 0; width: 100%; background: rgba(255,255,255,.13); animation: drain 60s linear infinite; }
-  .keep > * { position: relative; }
-  .keep i { font-style: normal; font-family: var(--mono); font-size: 10.5px; opacity: .75; }
-  @keyframes drain { from { width: 100%; } to { width: 0; } }
-  .raised {
-    height: 30px; padding: 0 12px; border-radius: 8px; display: flex; align-items: center; font-weight: 500;
-    background: linear-gradient(#FFFFFF, #E9EBF0);
-    box-shadow: inset 0 1px 0 rgba(255,255,255,.9), 0 0 0 .5px rgba(0,0,0,.14), 0 1px 1.5px rgba(0,0,0,.12);
+  .chat .reply {
+    width: 92%;
+    justify-self: end;
+    flex-direction: column;
+    align-items: stretch;
+    justify-content: center;
+    color: white;
+    background: var(--blue);
+    text-wrap: wrap;
+    font-size: clamp(13px, 1.22vw, 16px);
+    line-height: 1.55;
+    padding: 1em 1.3em;
+    min-height: 8.2em;
   }
-  .menu .hint { font-size: 11px; color: var(--muted); margin: 7px 0 16px; }
-  .row { display: flex; align-items: center; gap: 8px; padding: 6px 0; font-weight: 500; }
-  .row .ms { margin-left: auto; display: flex; align-items: center; gap: 5px; font-family: var(--mono); font-size: 10.5px; color: var(--muted); font-weight: 400; }
-  .row .fail { color: rgba(230,55,45,.85); }
-  .group { display: flex; justify-content: space-between; gap: 8px; margin: 8px 0 2px; font-size: 10.5px; color: #A1A1A6; }
-  .group b { font-size: 11px; font-weight: 600; color: var(--muted); }
-  .menu .icons { display: flex; gap: 14px; margin-top: auto; padding-top: 12px; color: var(--muted); }
-  .menu .icons svg { width: 13px; height: 13px; }
-  .menu .icons svg:last-child { margin-left: auto; }
-
-  /* The same change, typed: full width under the two cards. */
-  .term {
-    grid-column: 1 / -1; padding: 22px 26px; border-radius: 14px; background: #0E1530; color: #C9D2EA;
-    font-family: "IBM Plex Mono", var(--mono); font-size: 13px; line-height: 1.8; overflow-x: auto; white-space: nowrap;
-    box-shadow: 0 16px 40px -18px rgba(14,21,48,.55);
+  .reply code, .reply samp { display: block; padding-left: 2ch; }
+  .reply code::before, .reply samp::before { content: "$"; float: left; margin-left: -2ch; color: #bbd6ff; }
+  .reply code span { white-space: nowrap; }
+  .reply samp { margin-top: .4em; color: #e2efff; }
+  .reply samp::before { content: "↶"; }
+  .chat p::before {
+    content: "";
+    position: absolute;
+    bottom: 0;
+    left: -10px;
+    width: 28px;
+    height: 27px;
+    background: inherit;
+    clip-path: path("M 0 27 Q 13 24 11 2 L 28 17 Q 18 28 0 27");
   }
-  .term .p { color: #6F7FB4; }
-  .term .c { color: #fff; }
-  .term .o { color: #8B97BE; }
-  .term .id { color: #8FB0FF; }
+  .chat .reply::before { left: auto; right: -10px; transform: scaleX(-1); }
+  .controls { margin-top: 16px; }
+  .controls button { width: 42px; height: 42px; border-radius: 50%; }
+  .controls button:hover { color: var(--blue); background: #edf2ff; }
+  .controls .dot { width: 23px; }
+  .dot::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: #c5cad3; }
+  .dot[aria-pressed="true"]::before, .dot:hover::before { background: var(--blue); }
+  .controls .dot:hover { background: transparent; }
+  footer { flex-direction: column; gap: 10px; }
+  .install { color: var(--muted); gap: 14px; font-size: 14px; padding: 10px; }
+  .install:hover { color: var(--blue); }
+  code, samp { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
+  .install::before { content: "$"; color: #888e9b; }
+  #feedback { position: absolute; transform: translateY(-34px); font-size: 13px; color: var(--blue); }
 
-  @media (max-width: 760px) {
-    .page { padding: 18px; }
-    main { grid-template-columns: minmax(0, 1fr); gap: 14px; padding: 24px 0; }
-    .term { font-size: 12px; padding: 18px 20px; }
-    h1 { font-size: 34px; }
-    .card { padding: 20px; }
-    .menu { padding: 16px; }
-    /* The whole command must fit: drop the prompt, keep only the copy icon. */
-    .install { font-size: 11.5px; gap: 8px; padding: 0 6px 0 12px; }
-    .install .p, .install #copy { display: none; }
-    .install .copy { padding: 6px 7px; }
+  @media (max-width: 800px) and (min-height: 601px), (max-width: 559px) {
+    body { padding: 20px 5vw; }
+    nav { gap: 16px; font-size: 14px; }
+    .download { padding: 10px 15px; }
+    .logo { font-size: 22px; gap: 4px; }
+    .logo svg { width: 27px; }
+    h1 { font-size: clamp(30px, 8.2vw, 50px); }
+    .note { width: 145px; margin: 10px auto 20px; }
+    .demo { grid-template-columns: 23% 1fr 23%; max-width: 520px; row-gap: 22px; }
+    .chat { display: contents; font-size: clamp(15px, 4.2vw, 19px); }
+    .chat p, .chat .reply { width: calc(100% - 11px); grid-area: 1/2/2/4; justify-self: end; padding: .85em 1em; }
+    .chat .reply { grid-area: 2/1/3/3; justify-self: start; font-size: clamp(12px, 3.25vw, 15px); }
+    .demo img:last-child { grid-area: 2/3; }
+    .controls { margin-top: 24px; }
+    .install { font-size: clamp(10px, 2.98vw, 14px); gap: 8px; padding: 8px 0; }
   }
-  @media (prefers-reduced-motion: reduce) { .keep::before { animation: none; width: 55%; } }
-  :focus-visible { outline: 2px solid var(--blue-dot); outline-offset: 3px; }
+  @media (max-width: 540px) {
+    .download span span, .github span { display: none; }
+    .github svg { width: 21px; height: 21px; }
+  }
+  @media (max-height: 760px) {
+    main { padding: 18px 0; }
+    .controls { margin-top: 10px; }
+    .note { margin: 6px auto 12px; }
+  }
+  @media (min-width: 801px) and (max-height: 760px) {
+    h1 { font-size: 56px; }
+    .demo { max-width: 930px; }
+    .chat { font-size: 18px; }
+    .chat .reply { font-size: 14px; }
+  }
+  @media (min-width: 560px) and (max-height: 620px) {
+    body { padding: 10px 4vw; }
+    main { padding: 8px 0; }
+    .controls { margin-top: 0; }
+  }
+  @media (min-width: 560px) and (max-height: 600px) {
+    .logo { font-size: 19px; }
+    .logo svg { width: 23px; }
+    nav { font-size: 13px; gap: 15px; }
+    .download { padding: 6px 12px; }
+    h1 { font-size: clamp(21px, 4vw, 35px); }
+    h1 br { display: none; }
+    .note { width: 98px; margin: 2px auto; }
+    .demo { grid-template-columns: 20% 1fr 20%; max-width: 790px; }
+    .chat { font-size: clamp(13px, 1.8vw, 16px); gap: 8px; }
+    .chat p, .chat .reply { width: 90%; min-height: 0; padding: .56em 1em; }
+    .chat .reply { font-size: 12px; line-height: 1.35; }
+    .install { font-size: 12px; padding: 2px; }
+  }
+  @media (min-width: 560px) and (max-height: 355px) {
+    body { padding-block: 4px; }
+    main { padding: 0; }
+    .note { width: 80px; }
+  }
 </style>
 </head>
 <body>
-<svg width="0" height="0" style="position:absolute" aria-hidden="true">
-  <symbol id="mark" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" d="M18.51 17.46A8.5 8.5 0 1 1 18.51 6.54"/><circle cx="12" cy="12" r="2.6" fill="currentColor"/></symbol>
-</svg>
-<div class="page">
-  <nav>
-    <a class="mark" href="/"><svg><use href="#mark"/></svg>celare</a>
-    <div class="links">
-      <a href="https://github.com/Mergemat/celare">GitHub</a>
-      <a href="https://github.com/Mergemat/celare/releases">Releases</a>
-    </div>
-  </nav>
+  <header>
+    <a class="logo" href="/">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="3.6" stroke-linecap="round" d="M18.51 17.46A8.5 8.5 0 1 1 18.51 6.54"/><circle cx="12" cy="12" r="2.8" fill="currentColor"/></svg>
+      <span>celare</span>
+    </a>
+    <nav>
+      <a class="github" href="https://github.com/Mergemat/celare" aria-label="GitHub">
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5a12 12 0 0 0-3.79 23.39c.6.11.82-.26.82-.58v-2.24c-3.34.73-4.04-1.41-4.04-1.41-.55-1.39-1.34-1.76-1.34-1.76-1.09-.75.08-.73.08-.73 1.21.09 1.84 1.24 1.84 1.24 1.07 1.84 2.81 1.31 3.5 1 .11-.78.42-1.31.76-1.61-2.67-.3-5.47-1.33-5.47-5.93 0-1.31.47-2.38 1.24-3.22-.12-.3-.54-1.52.12-3.18 0 0 1.01-.32 3.3 1.23a11.5 11.5 0 0 1 6 0c2.29-1.55 3.3-1.23 3.3-1.23.66 1.66.24 2.88.12 3.18.77.84 1.24 1.91 1.24 3.22 0 4.61-2.81 5.62-5.48 5.92.43.37.81 1.1.81 2.22v3.3c0 .32.22.7.83.58A12 12 0 0 0 12 .5Z"/></svg>
+        <span>GitHub</span>
+      </a>
+      <a class="download" href="https://github.com/Mergemat/celare/releases/latest" aria-label="Download for macOS 14 or later">
+        <svg width="16" height="19" viewBox="0 0 24 28" fill="currentColor" aria-hidden="true"><path d="M18.3 0c.1 1.7-.6 3.3-1.6 4.5-1 1.1-2.6 2-4.2 1.9-.2-1.6.6-3.3 1.6-4.4 1-1.1 2.7-1.9 4.2-2Zm4 9.5a6.2 6.2 0 0 0-3 5.2c0 3.9 3.5 5.2 3.6 5.3-.1.1-.6 1.9-1.9 3.8-1.2 1.7-2.4 3.4-4.4 3.5-1.9 0-2.5-1.1-4.7-1.1s-2.9 1-4.7 1.1c-1.9 0-3.3-1.9-4.5-3.6C.2 20-.9 13.3 1.7 9.7A7 7 0 0 1 7.4 6.5c1.8 0 3.5 1.2 4.6 1.2s3.2-1.5 5.3-1.3c.9 0 3.4.3 5 3.1Z"/></svg>
+        <span>Download<span> for macOS</span></span>
+      </a>
+    </nav>
+  </header>
 
   <main>
-    <section class="card hero">
-      <div>
-        <h1>A VPN your agents can drive.</h1>
-        <p class="lede">Connect your Mac through VLESS, VMess, Trojan, Shadowsocks, Hysteria2 or WireGuard. Every change can undo itself, so an agent can switch servers over the connection it depends on.</p>
-      </div>
-      <div>
-        <button class="install bar-primary" id="install" aria-label="Copy the install command">
-          <span class="p">$</span><code>brew install --cask mergemat/tap/celare</code><span class="copy"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5V4a1.5 1.5 0 0 0-1.5-1.5H4A1.5 1.5 0 0 0 2.5 4v5A1.5 1.5 0 0 0 4 10.5h1.5"/></svg><span id="copy">Copy</span></span>
-        </button>
-        <div class="after">or <a href="https://github.com/Mergemat/celare/releases/latest">download Celare.app</a></div>
-      </div>
-    </section>
+    <h1>Why let your agent <br>configure your VPN?</h1>
+    <svg class="note" viewBox="0 0 188 60" role="img" aria-label="lmao watch">
+      <g fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M9 32C21 21 24 5 18 10S5 49 20 30m2-6-3 13c8-21 11-17 8-4 9-18 9-10 8-5s-1 11 5 2m11-5c-5-8-15 10-9 10 4 0 8-9 9-13-2 10-3 17 5 7m8-6c-8-2-12 16-4 12 6-3 8-16 2-11q1 5 9 1"/>
+        <path d="M81 23c-5 24 4 8 7 1-3 23 10 5 10-1m12 2c-5-8-15 10-9 10 4 0 8-9 9-13-2 10-3 17 6 7m8-16c-6 15-11 31 3 16m-13-8 17-2m7 6c0-10-16 7-8 9q5 1 11-7m6-17-7 25c9-18 13-16 11-8s0 9 5 5"/>
+        <path d="M163 28q22 8 15 26m-7-10 7 11 8-11"/>
+      </g>
+    </svg>
 
-    <aside class="card menu" aria-label="The celare menu while a change waits for confirmation">
-      <div class="node"><span class="dim">main/</span>Tokyo</div>
-      <div class="meta"><span class="dot" style="background:#F2A33A"></span>Waiting for you</div>
-      <div class="pending">
-        <div class="keep bar-primary"><span>Keep</span><i id="left">60s</i></div>
-        <div class="raised">Revert</div>
+    <section aria-label="Example conversations">
+      <div class="demo" aria-live="polite" aria-atomic="true">
+        <img src="lounge.svg" alt="" width="260" height="240">
+        <div class="chat" aria-hidden="false">
+          <p>I just landed in China. Can you set up my routing?</p>
+          <p class="reply">
+            <code>celare rules geo-update</code>
+            <code>celare rules add direct geosite:cn geoip:cn <span>--dns 223.5.5.5</span></code>
+            <code>celare apply</code>
+          </p>
+        </div>
+        <div class="chat" aria-hidden="true">
+          <p>Zoom keeps freezing. Can you make it skip the VPN?</p>
+          <p class="reply">
+            <code>celare rules add direct zoom.us zoom.com --first</code>
+            <code>celare apply</code>
+            <code>celare rules explain zoom.us</code>
+          </p>
+        </div>
+        <div class="chat" aria-hidden="true">
+          <p>You’re on this VPN too. Try Osaka with auto-rollback.</p>
+          <p class="reply">
+            <code>celare connect Osaka <span>--confirm 30s</span></code>
+            <samp>reverted to Tokyo<br>not confirmed within 30s</samp>
+          </p>
+        </div>
+        <img src="agent.svg" alt="" width="260" height="240">
       </div>
-      <div class="hint">A trial change from the CLI. Unless you keep it, celare goes back to main/Osaka.</div>
-      <div class="row"><span class="dot"></span><span>home</span><span class="ms">97 ms</span></div>
-      <div class="group"><b>main</b><span>7.36 GB of 50 GB · 12 days left</span></div>
-      <div class="row"><span class="dot" style="background:var(--blue-dot)"></span><span>Tokyo</span><span class="ms">142 ms</span></div>
-      <div class="row"><span class="dot"></span><span>Osaka</span><span class="ms">388 ms</span></div>
-      <div class="icons" aria-hidden="true">
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M8 3v10M3 8h10"/></svg>
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M13 8a5 5 0 1 1-1.5-3.55M13 2.5v3h-3"/></svg>
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="8" cy="8" r="5.5"/><path d="M8 8l2.5-2"/></svg>
-        <svg viewBox="0 0 16 16" fill="currentColor"><circle cx="3.5" cy="8" r="1.2"/><circle cx="8" cy="8" r="1.2"/><circle cx="12.5" cy="8" r="1.2"/></svg>
+      <div class="controls" role="group" aria-label="Choose an example">
+        <button id="prev" aria-label="Previous example"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><path d="m12 5-5 5 5 5" stroke="currentColor" stroke-width="2" fill="none" stroke-linejoin="round" stroke-linecap="round"/></svg></button>
+        <button class="dot" aria-label="Travel to China" aria-pressed="true"></button>
+        <button class="dot" aria-label="Direct rules for Zoom" aria-pressed="false"></button>
+        <button class="dot" aria-label="Automatic rollback if the agent goes offline" aria-pressed="false"></button>
+        <button id="next" aria-label="Next example"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><path d="m8 5 5 5-5 5" stroke="currentColor" stroke-width="2" fill="none" stroke-linejoin="round" stroke-linecap="round"/></svg></button>
       </div>
-    </aside>
-
-    <section class="term" aria-label="The same change from the command line">
-      <div><span class="p">$</span> <span class="c">celare connect main/Tokyo --confirm 60s</span></div>
-      <div><span class="id">c1a2b3</span> <span class="o">pending: main/Osaka → main/Tokyo</span></div>
-      <div><span class="p">$</span> <span class="c">celare confirm <span class="id">c1a2b3</span></span></div>
-      <div><span class="id">c1a2b3</span> <span class="o">committed</span></div>
     </section>
   </main>
 
-  <footer><span>GPL-3.0 licensed</span><span>macOS 14 or later</span></footer>
-</div>
-<script>
-  document.getElementById("install").addEventListener("click", async () => {
-    try { await navigator.clipboard.writeText("brew install --cask mergemat/tap/celare"); } catch {}
-    const b = document.getElementById("install"), c = document.getElementById("copy");
-    c.textContent = "Copied"; b.classList.add("copied");
-    setTimeout(() => { c.textContent = "Copy"; b.classList.remove("copied"); }, 1600);
-  });
-  const left = document.getElementById("left"), start = performance.now();
-  setInterval(() => {
-    left.textContent = Math.ceil(60 * (1 - ((performance.now() - start) / 60000) % 1)) + "s";
-  }, 250);
-</script>
+  <footer>
+    <button class="install" aria-label="Copy Homebrew install command">
+      <code>brew install --cask mergemat/tap/celare</code>
+      <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="7" y="7" width="10" height="11" rx="2"/><path d="M13 5V4q0-2-2-2H5Q3 2 3 4v7q0 2 2 2"/></svg>
+    </button>
+    <span id="feedback" role="status"></span>
+  </footer>
+  <script>
+    const examples = document.querySelectorAll('.chat');
+    const dots = document.querySelectorAll('.dot');
+    let current = 0;
+    function show(index) {
+      current = (index + examples.length) % examples.length;
+      examples.forEach((chat, i) => chat.setAttribute('aria-hidden', i !== current));
+      dots.forEach((dot, i) => dot.setAttribute('aria-pressed', i === current));
+    }
+    dots.forEach((dot, i) => dot.addEventListener('click', () => show(i)));
+    document.querySelector('#prev').addEventListener('click', () => show(current - 1));
+    document.querySelector('#next').addEventListener('click', () => show(current + 1));
+
+    const feedback = document.querySelector('#feedback');
+    const command = document.querySelector('.install code');
+    let timeout;
+    document.querySelector('.install').addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(command.textContent);
+        feedback.textContent = 'Copied';
+      } catch {
+        const selection = window.getSelection();
+        selection.selectAllChildren(command);
+        feedback.textContent = 'Select and copy the command';
+      }
+      clearTimeout(timeout);
+      timeout = setTimeout(() => { feedback.textContent = ''; }, 1800);
+    });
+  </script>
 </body>
 </html>
