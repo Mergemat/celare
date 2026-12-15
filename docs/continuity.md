@@ -94,6 +94,13 @@ Keep a separate recovery path during live validation.
 
 ## After a slowdown or reconnect
 
+In the macOS menu, open **More (…) → Continuity History** to see
+recent completed flows across Continuity profiles. This submenu appears
+when a summary is available, including after a disconnect. It shows
+the latest report time, failures, stalls and, when used, repair and
+retry counts. The menu reads the existing status response. It does
+not start probes or save a log file.
+
 Run `celare status` to see recent Continuity flow reports, even while
 disconnected. `celare status --json` adds `data.system.continuity` when
 reports are available. It includes the first and last report times,

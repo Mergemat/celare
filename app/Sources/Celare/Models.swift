@@ -18,6 +18,23 @@ struct Change: Decodable, Sendable, Identifiable, Hashable {
 struct SystemInfo: Decodable, Sendable, Hashable {
     let interface: String?
     let tun: String?
+    let continuity: ContinuityHistory?
+
+    init(interface: String?, tun: String?, continuity: ContinuityHistory? = nil) {
+        self.interface = interface
+        self.tun = tun
+        self.continuity = continuity
+    }
+
+    private enum CodingKeys: CodingKey { case interface, tun, continuity }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        interface = try values.decodeIfPresent(String.self, forKey: .interface)
+        tun = try values.decodeIfPresent(String.self, forKey: .tun)
+        // Optional diagnostics must never prevent the tunnel status from loading.
+        continuity = try? values.decode(ContinuityHistory.self, forKey: .continuity)
+    }
 }
 
 struct Tunnel: Decodable, Sendable, Hashable {

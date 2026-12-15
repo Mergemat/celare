@@ -371,6 +371,12 @@ struct MenuView: View {
             Spacer(minLength: 4)
             if live {
                 Menu {
+                    if let history = model.tunnel?.system?.continuity {
+                        Menu("Continuity History") {
+                            ForEach(history.menuLines, id: \.self) { Text(verbatim: $0) }
+                        }
+                        Divider()
+                    }
                     Button("Open config.toml") { Task { await model.openConfig() } }
                     Button("Copy CLI path") {
                         NSPasteboard.general.clearContents()
