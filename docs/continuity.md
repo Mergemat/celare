@@ -26,12 +26,16 @@ extra parity datagram per six replies to recover one lost reply. If the
 gateway does not negotiate repair, UDP continues normally.
 
 For an experimental reliability comparison, use `?udp=1&stream=1` on a
-single profile. The client carries each UDP association over its own
-authenticated HTTP/3 stream. The stream retransmits missing data, so a
-loss can delay later datagrams on that flow. UDP beyond the gateway
-remains best effort. This option requires a matching new core and gateway.
-Unsupported connections are rejected. You cannot combine `stream=1` with
-`repair=1`. Omit `stream` to keep the default datagram transport.
+single profile. Each association carries framed UDP over an authenticated
+HTTP/3 stream or, if needed, a pinned HTTP/2 POST. The client makes at
+most two attempts in sequence. Both transports require explicit gateway
+support and enforce the same destination policy. If neither works, the
+connection fails without falling back to ordinary datagrams.
+
+Retransmission can delay later datagrams on that flow. UDP beyond the
+gateway remains best effort. Use matching core and gateway versions.
+You cannot combine `stream=1` with `repair=1`. Omit `stream` to keep
+the default datagram transport.
 
 The host can still send traffic outside utun through other routes. This integration has no kill switch.
 
@@ -102,10 +106,12 @@ The `lastH2` and `lastH3` counts group flows by their last reported
 HTTP transport. Missing or unrecognized paths contribute to neither count.
 
 UDP attempts count flow setups. `streamFlows` counts associations that
-used the experimental HTTP/3 stream. Sent and received count independent
-directions, so their difference cannot measure packet loss. Recovered
-counts reconstructed replies. Unpaired fragments count received halves
-that never formed a pair, including cases where repair recovered the reply.
+used ordered delivery. Of these, `streamH2Flows` counts each association
+that used HTTP/2 at least once, even if it also used HTTP/3. Sent and
+received count independent directions, so their difference cannot
+measure packet loss. Recovered counts reconstructed replies. Unpaired
+fragments count received halves that never formed a pair, including
+cases where repair recovered the reply.
 `parityReceived` counts parity frames. `repairBytesReceived` includes those
 frames and the extra headers on protected replies. It excludes transport
 overhead and frames that never reached the decoder.
@@ -116,6 +122,7 @@ overhead and frames that never reached the decoder.
 COUNT=20 sh docs/test-packet-core.sh ../continuity
 CONTINUITY_PACKET_REPAIR=1 sh docs/test-packet-core.sh ../continuity
 CONTINUITY_PACKET_STREAM=1 sh docs/test-packet-core.sh ../continuity
+CONTINUITY_PACKET_STREAM=1 CONTINUITY_PACKET_H2=1 sh docs/test-packet-core.sh ../continuity
 ```
 
 This uses the two local checkouts, synthetic addresses and loopback
@@ -123,9 +130,9 @@ fixtures. It exercises the launcher, readiness checks, TCP recovery,
 default and extended ports, concurrent UDP flows, probe shutdown and
 unexpected child exit. It checks the diagnostic summary after core exit
 and reconnection, including UDP setup and reply counts on clean shutdown.
-The second command checks repair negotiation and the third checks stream
-negotiation. A dual-stack case keeps the IPv6 route present
-while the primary gateway stays silent. It checks actual TCP and UDP
-delivery through the IPv4 backup. Route and DNS operations are simulated.
-The test does not install binaries or
-validate a real privileged utun or the launchd privilege drop.
+The second command checks repair negotiation. The third checks ordered
+delivery and the fourth requires HTTP/2 on every established UDP flow.
+A dual-stack case keeps the IPv6 route present while the primary gateway
+stays silent. It checks actual TCP and UDP delivery through the IPv4
+backup. Route and DNS operations are simulated. The test does not install
+binaries or validate a real privileged utun or the launchd privilege drop.

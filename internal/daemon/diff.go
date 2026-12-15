@@ -5,15 +5,17 @@ import (
 	"slices"
 
 	"github.com/Mergemat/celare/internal/config"
+	"github.com/Mergemat/celare/internal/node"
 )
 
 // Diff is what a change does to the running tunnel. Only the parts that
 // differ are set.
 type Diff struct {
-	Node    *StringDiff `json:"node,omitempty"`
-	Default *StringDiff `json:"default,omitempty"`
-	DNS     *ListDiff   `json:"dns,omitempty"`
-	Rules   *RulesDiff  `json:"rules,omitempty"`
+	Node          *StringDiff `json:"node,omitempty"`
+	ContinuityUDP *StringDiff `json:"continuityUDP,omitempty"`
+	Default       *StringDiff `json:"default,omitempty"`
+	DNS           *ListDiff   `json:"dns,omitempty"`
+	Rules         *RulesDiff  `json:"rules,omitempty"`
 }
 
 // StringDiff: "" means none (for Node: the tunnel is down).
@@ -43,6 +45,12 @@ func diffSpecs(from, to *Spec) Diff {
 	if from == nil || to == nil {
 		return d
 	}
+	if from.Node.Protocol == node.Continuity && to.Node.Protocol == node.Continuity {
+		old, next := continuityUDPMode(from.Node.Packet), continuityUDPMode(to.Node.Packet)
+		if old != next {
+			d.ContinuityUDP = &StringDiff{From: old, To: next}
+		}
+	}
 	if from.Default != to.Default {
 		d.Default = &StringDiff{From: string(from.Default), To: string(to.Default)}
 	}
@@ -51,6 +59,21 @@ func diffSpecs(from, to *Spec) Diff {
 	}
 	d.Rules = diffRules(from.Rules, to.Rules)
 	return d
+}
+
+// Compare configured modes only. Keep device identities and gateway
+// addresses out of the change history.
+func continuityUDPMode(p node.PacketOptions) string {
+	switch {
+	case !p.UDP:
+		return "off"
+	case p.UDPStream:
+		return "stream"
+	case p.UDPRepair:
+		return "repair"
+	default:
+		return "datagram"
+	}
 }
 
 func nodeName(s *Spec) string {

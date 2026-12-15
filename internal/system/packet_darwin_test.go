@@ -193,6 +193,9 @@ func TestManagedPacketDriver(t *testing.T) {
 		if cfg.UDPStream && before.UDP.StreamFlows != before.UDP.Established || !cfg.UDPStream && before.UDP.StreamFlows != 0 {
 			t.Fatal("unexpected UDP stream negotiation")
 		}
+		if cfg.UDPStream && os.Getenv("CONTINUITY_PACKET_H2") == "1" && before.UDP.StreamH2Flows != before.UDP.Established {
+			t.Fatal("expected all established UDP streams to use HTTP/2")
+		}
 		// Also collect the replacement's reports separately so late reports
 		// from the first child cannot satisfy the reconnect assertion.
 		replacement := packetstats.New(t.Context())

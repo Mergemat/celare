@@ -46,7 +46,7 @@ func printTunnel(w io.Writer, t api.Tunnel) {
 	}
 	if t.System != nil && t.System.Continuity != nil {
 		s := t.System.Continuity
-		fmt.Fprint(w, "Continuity · last 10 min")
+		fmt.Fprint(w, "Continuity · all profiles · last 10 min")
 		if !s.LastReport.IsZero() {
 			fmt.Fprintf(w, " · last report %s", s.LastReport.Local().Format(time.TimeOnly))
 		}
@@ -69,6 +69,9 @@ func printTunnel(w io.Writer, t api.Tunnel) {
 				udp.Established, udp.Attempts, udp.Stalls, udp.Resumes, udp.Sent, udp.Received, udp.LocalDrops)
 			if udp.StreamFlows > 0 {
 				fmt.Fprintf(w, " · %d stream flows", udp.StreamFlows)
+				if udp.StreamH2Flows > 0 {
+					fmt.Fprintf(w, " (%d used H2)", udp.StreamH2Flows)
+				}
 			}
 			fmt.Fprintln(w)
 			fmt.Fprintf(w, "      · %d flows with repair · %d parity frames · %d repair bytes · %d recovered · %d unpaired fragments\n",
@@ -149,6 +152,9 @@ func printChange(w io.Writer, c daemon.Change) {
 }
 
 func printDiff(w io.Writer, d daemon.Diff) {
+	if udp := d.ContinuityUDP; udp != nil {
+		fmt.Fprintf(w, "  Continuity UDP · %s → %s\n", udp.From, udp.To)
+	}
 	if d.Default != nil {
 		fmt.Fprintf(w, "  default: %s → %s\n", d.Default.From, d.Default.To)
 	}

@@ -137,7 +137,7 @@ func TestContinuityStatus(t *testing.T) {
 		Incomplete: true,
 		LastReport: time.Now(),
 		TCP:        packetstats.TCP{Flows: 3, LastH2: 1, LastH3: 2, Retries: 4, SamePathRetries: 3, FrameTimeouts: 2, MaxUploadQueueMs: 31},
-		UDP:        packetstats.UDP{Attempts: 4, Established: 3, StreamFlows: 2, RepairFlows: 1, ParityReceived: 8, RepairBytesReceived: 9012, Recovered: 7, UnpairedFragments: 5},
+		UDP:        packetstats.UDP{Attempts: 4, Established: 3, StreamFlows: 2, StreamH2Flows: 1, RepairFlows: 1, ParityReceived: 8, RepairBytesReceived: 9012, Recovered: 7, UnpairedFragments: 5},
 	}
 	h := newHarnessWithDaemon(t, "", &api.SystemInfo{Continuity: stats})
 	code, env := h.runJSON("status")
@@ -151,11 +151,19 @@ func TestContinuityStatus(t *testing.T) {
 	code, out, _ := h.run("status")
 	for _, want := range []string{
 		"down ·", "partial sample", "1 H2 / 2 H3", "4 retries (3 same path)", "2 frame timeouts", "max upload budget wait 31 ms",
-		"3/4 established", "2 stream flows", "8 parity frames", "9012 repair bytes", "7 recovered", "5 unpaired fragments",
+		"3/4 established", "2 stream flows (1 used H2)", "8 parity frames", "9012 repair bytes", "7 recovered", "5 unpaired fragments",
 	} {
 		if code != 0 || !strings.Contains(out, want) {
 			t.Errorf("missing %q in %q", want, out)
 		}
+	}
+}
+
+func TestContinuityStatusOmitsZeroStreamH2Flows(t *testing.T) {
+	stats := &packetstats.Summary{UDP: packetstats.UDP{Attempts: 2, Established: 2, StreamFlows: 2}}
+	h := newHarnessWithDaemon(t, "", &api.SystemInfo{Continuity: stats})
+	if code, out, _ := h.run("status"); code != 0 || !strings.Contains(out, "2 stream flows") || strings.Contains(out, "used H2") {
+		t.Fatalf("unexpected UDP stream status %q", out)
 	}
 }
 

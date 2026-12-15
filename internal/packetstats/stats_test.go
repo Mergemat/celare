@@ -63,20 +63,22 @@ func TestUDPStreamReports(t *testing.T) {
 	now := time.Now()
 	for _, line := range []string{
 		udpLine,
-		`{"udp":true,"established":true,"durationMs":5,"udpStream":false}`,
+		`{"udp":true,"established":true,"durationMs":5,"udpStream":false,"udpStreamH2":true}`,
 		`{"udp":true,"established":true,"durationMs":10,"udpStream":true}`,
-		`{"udp":true,"established":true,"durationMs":12,"udpStream":true}`,
-		`{"ok":true,"durationMs":3,"udpStream":true}`,
+		`{"udp":true,"established":true,"durationMs":12,"udpStream":true,"udpStreamH2":true,"resumes":2}`,
+		`{"ok":true,"durationMs":3,"udpStream":true,"udpStreamH2":true}`,
 		`{"udp":true,"established":true,"durationMs":15,"udpStream":"private"}`,
+		`{"udp":true,"established":true,"durationMs":20,"udpStream":true,"udpStreamH2":"private"}`,
 	} {
 		h.record([]byte(line), now)
 	}
 	s := h.snapshot(now)
-	if s == nil || s.UDP.StreamFlows != 2 || s.UDP.RepairFlows != 1 || s.UDP.Attempts != 4 || s.TCP.Flows != 1 {
+	if s == nil || s.UDP.StreamFlows != 2 || s.UDP.StreamH2Flows != 1 || s.UDP.RepairFlows != 1 || s.UDP.Attempts != 4 || s.TCP.Flows != 1 {
 		t.Fatalf("unexpected stream counts: %+v", s)
 	}
 	b, err := json.Marshal(s)
-	if err != nil || !bytes.Contains(b, []byte(`"streamFlows":2`)) || bytes.Contains(b, []byte("udpStream")) || bytes.Contains(b, []byte("private")) {
+	if err != nil || !bytes.Contains(b, []byte(`"streamFlows":2`)) || !bytes.Contains(b, []byte(`"streamH2Flows":1`)) ||
+		bytes.Contains(b, []byte("udpStream")) || bytes.Contains(b, []byte("private")) {
 		t.Fatal("unexpected stream summary fields", err)
 	}
 }
