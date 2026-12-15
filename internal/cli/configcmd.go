@@ -14,7 +14,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-const starterConfig = `# celare configuration. Edit freely; comments are kept when celare edits it.
+const defaultSettings = `# celare configuration. Edit freely; comments are kept when celare edits it.
 # Check it with:   celare config check
 # Use it with:     celare apply   (the running tunnel only changes on apply)
 
@@ -37,7 +37,9 @@ dns = ["https://1.1.1.1/dns-query"]
 # name = "main"
 # url = "https://panel.example.com/sub/..."
 
-# Rules are checked top to bottom; the first match wins.
+`
+
+const starterConfig = defaultSettings + `# Rules are checked top to bottom; the first match wins.
 # See 'celare rules --help' for the match syntax.
 
 # Local networks never go through the proxy.
@@ -57,19 +59,29 @@ func (a *app) configCmd() *cobra.Command {
 }
 
 func (a *app) configInitCmd() *cobra.Command {
-	return &cobra.Command{
+	var continuity bool
+	cmd := &cobra.Command{
 		Use:   "init",
 		Short: "Create config.toml with commented defaults",
 		Args:  exactArgs(0, "no arguments"),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			path := a.configPath()
-			if _, err := os.Stat(path); err == nil {
-				return failure("config_exists", path+" already exists", "edit it, or move it away to start over")
-			}
 			if err := os.MkdirAll(a.env.ConfigDir, 0o700); err != nil {
 				return err
 			}
-			if err := os.WriteFile(path, []byte(starterConfig), 0o600); err != nil {
+			settings := starterConfig
+			if continuity {
+				settings = defaultSettings + "# Continuity requires a proxy default with no split rules.\n"
+			}
+			f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+			if errors.Is(err, os.ErrExist) {
+				return failure("config_exists", path+" already exists", "edit it, or move it away to start over")
+			}
+			if err != nil {
+				return err
+			}
+			_, writeErr := io.WriteString(f, settings)
+			if err := errors.Join(writeErr, f.Close()); err != nil {
 				return err
 			}
 			return a.ok(map[string]string{"path": path}, func(w io.Writer) {
@@ -77,6 +89,8 @@ func (a *app) configInitCmd() *cobra.Command {
 			}, "celare subs add <name> <url>", "celare nodes add <share-link>")
 		},
 	}
+	cmd.Flags().BoolVar(&continuity, "continuity", false, "Create a new Continuity config without the local direct rule")
+	return cmd
 }
 
 func (a *app) configCheckCmd() *cobra.Command {

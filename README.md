@@ -30,7 +30,10 @@ For a separate local transport, add a [pinned SOCKS5 service](docs/local-socks.m
 manually. Its process manages the physical uplink and stays outside Celare.
 
 The experimental [Continuity profile](docs/continuity.md) runs a separate
-packet core with local device credentials. It currently supports web traffic.
+packet core with local device credentials. Download the [macOS core and Linux
+gateway](https://github.com/Mergemat/continuity/releases) separately.
+For a new dedicated installation, start with `celare config init --continuity`.
+Existing profiles keep their routing rules.
 
 ## Compare nodes
 

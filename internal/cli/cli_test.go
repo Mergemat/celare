@@ -14,6 +14,7 @@ import (
 
 	"github.com/Mergemat/celare/internal/api"
 	"github.com/Mergemat/celare/internal/cli"
+	"github.com/Mergemat/celare/internal/config"
 	"github.com/Mergemat/celare/internal/daemon"
 	"github.com/Mergemat/celare/internal/packetstats"
 	"github.com/google/go-cmp/cmp"
@@ -469,6 +470,50 @@ func TestConfigInitThenCheck(t *testing.T) {
 	}
 	if code, env := h.runJSON("config", "check"); code != 0 || !env.OK {
 		t.Errorf("check of a fresh config: exit %d, %+v", code, env.Error)
+	}
+}
+
+func TestContinuityInitIsExplicitAndPreservesExistingRules(t *testing.T) {
+	for _, mode := range []string{"default", "continuity"} {
+		t.Run(mode, func(t *testing.T) {
+			h := &harness{t: t, dir: t.TempDir(), sock: "/nonexistent.sock"}
+			args := []string{"config", "init"}
+			if mode == "continuity" {
+				args = append(args, "--continuity")
+			}
+			if code, env := h.runJSON(args...); code != 0 {
+				t.Fatalf("init: %+v", env.Error)
+			}
+			path := filepath.Join(h.dir, "config.toml")
+			original, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := config.Parse(original)
+			if err != nil || cfg.Default != config.Proxy || !slices.Equal(cfg.DNS, config.DefaultDNS) {
+				t.Fatalf("wrong initial settings for %s: %+v, %v", mode, cfg, err)
+			}
+			if mode == "default" && (len(cfg.Rules) != 1 || cfg.Rules[0].Name != "local" || cfg.Rules[0].Action != config.Direct) {
+				t.Fatal("ordinary init must keep the local direct rule")
+			}
+			if mode == "continuity" && len(cfg.Rules) != 0 {
+				t.Fatal("Continuity does not support split rules")
+			}
+			if code, env := h.runJSON("config", "init", "--continuity"); code != 1 || env.Error.Code != "config_exists" {
+				t.Fatalf("second init: %+v", env.Error)
+			}
+			if saved, err := os.ReadFile(path); err != nil || !bytes.Equal(saved, original) {
+				t.Fatal("second init changed the config")
+			}
+			if mode == "continuity" {
+				if code, env := h.runJSON("nodes", "add", "continuity://laptop@192.0.2.10:443?udp=1&stream=1#Lab"); code != 0 {
+					t.Fatalf("add: %+v", env.Error)
+				}
+			}
+			if code, env := h.runJSON("config", "check"); code != 0 || !env.OK {
+				t.Fatalf("check: %+v", env.Error)
+			}
+		})
 	}
 }
 

@@ -44,7 +44,7 @@ func packetPlan(s daemon.Spec, n node.Node, sess *session) (PacketPlan, error) {
 		return PacketPlan{}, err
 	}
 	if s.Default != config.Proxy || len(s.Rules) != 0 {
-		return PacketPlan{}, errors.New("continuity requires default proxy with no split rules")
+		return PacketPlan{}, errors.New("continuity requires default proxy with no split rules (including the starter local rule). Review celare rules list")
 	}
 	servers := s.DNS
 	if len(servers) == 0 {

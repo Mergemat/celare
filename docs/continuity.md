@@ -45,6 +45,33 @@ Choose at most one of `repair=1`, `retry=1` or
 
 The host can still send traffic outside utun through other routes. This integration has no kill switch.
 
+## First use with Celare 0.3.0
+
+The [Continuity 0.1.0 release](https://github.com/Mergemat/continuity/releases/tag/v0.1.0)
+provides the macOS core and the Linux gateway separately. See the
+[installation guide](https://github.com/Mergemat/continuity/blob/v0.1.0/INSTALL.md)
+for archive verification, server setup and certificate exchange. The
+generated identities expire after seven days. Plan renewal on both ends.
+
+Run `celare version` and `celare service status` before importing the new
+profile. If the service is missing or outdated, use the app's Update
+button or `celare service install`. Replacing the service can interrupt
+an active tunnel. Keep a recovery path available.
+
+For a **new, dedicated configuration**, run this before the first import.
+
+```sh
+celare config init --continuity
+```
+
+This creates the proxy default and DoH resolver without any split rules.
+It refuses to overwrite existing settings. Ordinary `celare config init`
+and automatic setup in the menu include a `local` direct rule, which
+prevents a Continuity connection. Inspect an existing configuration with
+`celare rules list`. Rules apply to every profile. Only on a fresh,
+dedicated setup where the starter rule is unwanted, run
+`celare rules remove local`. Keep your existing policy if you rely on it.
+
 ## Local setup
 
 Use matching versions of the application, daemon, packet core and gateway.
@@ -74,8 +101,19 @@ identity.
 
 ```sh
 celare nodes add 'continuity://laptop@192.0.2.10:443?alt=%5B2001:db8::10%5D:443&udp=1#Lab'
-celare nodes test Lab
+celare nodes test Lab --json
 ```
+
+Confirm `data.results[0].ok` is true. The CLI can successfully report
+a failed probe. With a working recovery path, try a provisional change.
+
+```sh
+celare connect Lab --confirm 60s --probe https://www.gstatic.com/generate_204
+```
+
+After checking the connection, run `celare confirm <id>` with the
+returned ID. Use `celare revert <id>` or let the deadline expire to
+roll back.
 
 The device name is 1–48 letters, digits, underscores or hyphens and
 starts with a letter or digit. Optional `alt` specifies another address
