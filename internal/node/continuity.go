@@ -15,6 +15,7 @@ type PacketOptions struct {
 	Extended   bool   `json:"extended,omitempty"`
 	Alternate  string `json:"alternate,omitempty"`
 	UDP        bool   `json:"udp,omitempty"`
+	UDPRepair  bool   `json:"udpRepair,omitempty"`
 	QueueStart bool   `json:"queueStart,omitempty"`
 }
 
@@ -34,7 +35,7 @@ func continuityLink(u *url.URL, port int) (Node, error) {
 		}
 		switch key {
 		case "alt":
-		case "udp", "queue", "ports":
+		case "udp", "repair", "queue", "ports":
 			if values[0] != "1" {
 				return Node{}, errors.New("continuity switches require 1")
 			}
@@ -43,7 +44,10 @@ func continuityLink(u *url.URL, port int) (Node, error) {
 		}
 	}
 	n := Node{Name: u.Fragment, Address: u.Hostname(), Port: port, Protocol: Continuity, Username: u.User.Username(),
-		Packet: PacketOptions{Alternate: q.Get("alt"), UDP: q.Get("udp") == "1", QueueStart: q.Get("queue") == "1", Extended: q.Get("ports") == "1"}}
+		Packet: PacketOptions{
+			Alternate: q.Get("alt"), UDP: q.Get("udp") == "1", UDPRepair: q.Get("repair") == "1",
+			QueueStart: q.Get("queue") == "1", Extended: q.Get("ports") == "1",
+		}}
 	if err := n.ValidateContinuity(); err != nil {
 		return Node{}, err
 	}
@@ -56,6 +60,9 @@ func (n Node) ValidateContinuity() error {
 	ip, err := netip.ParseAddr(n.Address)
 	if n.Protocol != Continuity || !deviceName.MatchString(n.Username) || err != nil || !valid(ip) || n.Port < 1 || n.Port > 65535 {
 		return errors.New("continuity requires a local device name and a literal gateway IP and port")
+	}
+	if n.Packet.UDPRepair && !n.Packet.UDP {
+		return errors.New("continuity repair requires udp=1")
 	}
 	if n.Packet.Alternate != "" {
 		a, err := netip.ParseAddrPort(n.Packet.Alternate)

@@ -151,13 +151,7 @@ type packetProcess struct {
 	once  sync.Once
 }
 
-// startPacket takes ownership of dev including on errors. Production callers
-// supply the fixed installation path and a non-root credential.
-func startPacket(p PacketPlan, dev *os.File, binary, configDir string, cred *syscall.Credential) (PacketEngine, error) {
-	defer dev.Close()
-	if err := p.Node.ValidateContinuity(); err != nil {
-		return nil, err
-	}
+func (p PacketPlan) coreConfig(configDir string) map[string]any {
 	base := filepath.Join(configDir, "continuity", p.Node.Username)
 	cfg := map[string]any{
 		"identity":           filepath.Join(base, "device"),
@@ -174,6 +168,20 @@ func startPacket(p PacketPlan, dev *os.File, binary, configDir string, cred *sys
 	if p.Node.Packet.Extended {
 		cfg["extended_ports"] = true
 	}
+	if p.Node.Packet.UDPRepair {
+		cfg["udp_repair"] = true
+	}
+	return cfg
+}
+
+// startPacket takes ownership of dev including on errors. Production callers
+// supply the fixed installation path and a non-root credential.
+func startPacket(p PacketPlan, dev *os.File, binary, configDir string, cred *syscall.Credential) (PacketEngine, error) {
+	defer dev.Close()
+	if err := p.Node.ValidateContinuity(); err != nil {
+		return nil, err
+	}
+	cfg := p.coreConfig(configDir)
 	cmd := exec.Command(binary, "--managed")
 	cmd.Dir = "/"
 	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: cred}

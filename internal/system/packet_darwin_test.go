@@ -35,6 +35,20 @@ func simulatedTunnel(t *testing.T) *Tunnel {
 	}
 }
 
+func TestPacketUDPRepairConfig(t *testing.T) {
+	for _, opts := range []string{"", "?udp=1", "?udp=1&repair=1"} {
+		n, err := node.ParseLink("continuity://test@127.0.0.1:443" + opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plan := PacketPlan{Node: n}
+		got, present := plan.coreConfig(t.TempDir())["udp_repair"]
+		if present != (opts == "?udp=1&repair=1") || present && got != true {
+			t.Errorf("opts %q gave udp_repair=%v, present=%v", opts, got, present)
+		}
+	}
+}
+
 // The external fixture provides two application stacks, a real authenticated
 // loopback gateway and an inherited utun socket pair. No root operations.
 func TestManagedPacketDriver(t *testing.T) {
@@ -51,6 +65,7 @@ func TestManagedPacketDriver(t *testing.T) {
 		Identity, Remote string
 		Alternate        string `json:"alternate_remote"`
 		Extended         bool   `json:"extended_ports"`
+		UDPRepair        bool   `json:"udp_repair"`
 		Certificate      string `json:"server_certificate"`
 	}
 	b, err := os.ReadFile(file)
@@ -74,6 +89,9 @@ func TestManagedPacketDriver(t *testing.T) {
 	}
 	if cfg.Extended {
 		opts += "&ports=1"
+	}
+	if cfg.UDPRepair {
+		opts += "&repair=1"
 	}
 	n, err := node.ParseLink("continuity://test@" + cfg.Remote + opts + "#local")
 	if err != nil {

@@ -17,3 +17,20 @@ func TestContinuity(t *testing.T) {
 		}
 	}
 }
+
+func TestContinuityUDPRepair(t *testing.T) {
+	const base = "continuity://laptop@192.0.2.1:443?"
+	n, err := ParseLink(base + "udp=1&repair=1")
+	if err != nil || !n.Packet.UDPRepair {
+		t.Fatalf("missing UDP repair: %v", err)
+	}
+	n.Packet.UDP = false
+	if n.ValidateContinuity() == nil {
+		t.Fatal("accepted saved repair profile without UDP")
+	}
+	for _, bad := range []string{"repair=1", "udp=1&repair=0", "udp=1&repair=1&repair=1"} {
+		if _, err := ParseLink(base + bad); err == nil {
+			t.Errorf("accepted %s", bad)
+		}
+	}
+}

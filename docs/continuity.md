@@ -20,6 +20,11 @@ The UDP list also needs `udp=1`. If the gateway supplies no additional
 ports or changes the lists during startup, the connection fails.
 Port 53 stays reserved for tunnel DNS. ICMP is unsupported.
 
+UDP reply repair is off by default. Use `?udp=1&repair=1` on a profile
+to request it with an updated core. A compatible gateway can send one
+extra parity datagram per six replies to recover one lost reply. If the
+gateway does not negotiate repair, UDP continues normally.
+
 The host can still send traffic outside utun through other routes. This integration has no kill switch.
 
 ## Local setup
