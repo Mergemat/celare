@@ -4,6 +4,12 @@ import Testing
 
 @MainActor
 struct MenuLogicTests {
+    @Test func continuityLinkAndDisplayName() {
+        let link = "continuity://laptop@192.0.2.1:443?udp=1&alt=%5B2001:db8::1%5D:443#Home"
+        #expect(Links.find(in: link) == [link])
+        #expect(Names.protocol("continuity") == "Continuity")
+    }
+
     @Test func localSOCKSLinkAndDisplayName() {
         let link = "localsocks://127.0.0.1:19080?pcs=" + String(repeating: "12", count: 32)
         #expect(Links.find(in: link) == [link])

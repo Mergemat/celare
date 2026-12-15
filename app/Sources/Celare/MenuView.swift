@@ -232,7 +232,7 @@ struct MenuView: View {
             let scheme = String(link.prefix { $0 != ":" })
             return "One \(Names.protocol(scheme == "hy2" ? "hysteria2" : scheme)) node."
         }
-        return "https:// from your panel, or vless://, vmess://, trojan://, ss://, hysteria2://, masque://, wireguard://, localsocks://"
+        return "https:// from your panel, or vless://, vmess://, trojan://, ss://, hysteria2://, masque://, wireguard://, localsocks://, continuity://"
     }
 
     private var addTitle: String {

@@ -22,9 +22,12 @@ SDK_VERSION = $(shell xcrun --sdk "$(or $(SWIFT_SDK),macosx)" --show-sdk-version
 
 .PHONY: test cli app release run icon clean
 
+# The standalone Apple toolchain can keep TestingMacros in a nested plugin directory.
+TEST_PLUGIN_DIR = $(dir $(shell xcrun --find swiftc))../lib/swift/host/plugins/testing
+TEST_PLUGIN_FLAGS = $(if $(wildcard $(TEST_PLUGIN_DIR)/libTestingMacros.dylib),-Xswiftc -plugin-path -Xswiftc "$(TEST_PLUGIN_DIR)")
 test:
 	go test ./...
-	cd app && swift test $(SDK_FLAGS)
+	cd app && swift test $(SDK_FLAGS) $(TEST_PLUGIN_FLAGS)
 
 # Include the deployment target in Go's build cache key as well.
 cli: export CGO_LDFLAGS := $(CGO_LDFLAGS) -mmacosx-version-min=$(MACOSX_DEPLOYMENT_TARGET)

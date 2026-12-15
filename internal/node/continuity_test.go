@@ -1,0 +1,19 @@
+package node
+
+import "testing"
+
+func TestContinuity(t *testing.T) {
+	link := "continuity://laptop@192.0.2.1:8443?alt=%5B2001:db8::1%5D:443&udp=1&queue=1#Home"
+	n, err := ParseLink(link)
+	if err != nil || n.Username != "laptop" || n.Name != "Home" || !n.Packet.UDP || !n.Packet.QueueStart || n.Packet.Alternate != "[2001:db8::1]:443" || n.Redacted().Username == "laptop" {
+		t.Fatalf("bad node: %v", err)
+	}
+	if nodes, p := ParseSubscription([]byte(link)); len(nodes) != 0 || len(p) != 1 {
+		t.Fatal("remote subscription accepted local identity")
+	}
+	for _, bad := range []string{"..@1.1.1.1:443", "abc%2Fkey@1.1.1.1:443", "abc:pass@1.1.1.1:443", "1.1.1.1:443", "device@host.name:443", "device@127.0.0.1:0", "device@[::]:443", "device@127.0.0.1:443?alt=127.0.0.2:444", "device@127.0.0.1:443?exec=bad", "device@127.0.0.1:443?udp=1&udp=1"} {
+		if _, err := ParseLink("continuity://" + bad); err == nil {
+			t.Errorf("accepted %s", bad)
+		}
+	}
+}

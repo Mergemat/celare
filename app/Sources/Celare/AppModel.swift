@@ -208,7 +208,7 @@ final class AppModel {
         guard !links.isEmpty else {
             if !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 error = CLI.Failure(code: "bad_link", message: "That isn't a subscription URL or share link",
-                                    hint: "Paste an https:// URL from your panel, or a vless://, vmess://, trojan://, ss://, hysteria2://, masque://, wireguard:// or localsocks:// link.")
+                                    hint: "Paste an https:// URL from your panel, or a vless://, vmess://, trojan://, ss://, hysteria2://, masque://, wireguard://, localsocks:// or continuity:// link.")
             }
             return false
         }
@@ -416,7 +416,7 @@ final class AppModel {
 
 /// Subscription URLs and share links in pasted text, in order.
 enum Links {
-    static let schemes = ["https", "http", "vless", "vmess", "trojan", "ss", "hysteria2", "hy2", "masque", "wireguard", "localsocks"]
+    static let schemes = ["https", "http", "vless", "vmess", "trojan", "ss", "hysteria2", "hy2", "masque", "wireguard", "localsocks", "continuity"]
 
     static func find(in text: String) -> [String] {
         var seen = Set<String>()

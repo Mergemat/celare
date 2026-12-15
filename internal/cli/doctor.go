@@ -119,7 +119,15 @@ func (a *app) doctorCmd() *cobra.Command {
 				add("network", "fail", err.Error(), "connect Wi-Fi or Ethernet")
 			} else {
 				add("network", "ok", fmt.Sprintf("celare's traffic leaves by %s", up.Interface), "")
-				if n.Protocol == node.LocalSOCKS {
+				if n.Protocol == node.Continuity {
+					core, err := a.openProbe(n, up.Interface)
+					if err != nil {
+						add("upstream", "fail", err.Error(), "verify the packet core, gateway policy and device certificates")
+					} else {
+						core.Close()
+						add("upstream", "ok", "Continuity verified gateway access for this device", "")
+					}
+				} else if n.Protocol == node.LocalSOCKS {
 					if err := system.CheckLocalSOCKS(n); err != nil {
 						add("upstream", "fail", err.Error(), "start the local SOCKS service and verify its certificate pin")
 					}

@@ -7,7 +7,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Mergemat/celare/internal/config"
+	"github.com/Mergemat/celare/internal/daemon"
 	"github.com/Mergemat/celare/internal/library"
+	"github.com/Mergemat/celare/internal/node"
 	"github.com/Mergemat/celare/internal/probe"
 	"github.com/Mergemat/celare/internal/system"
 	"github.com/spf13/cobra"
@@ -25,7 +28,7 @@ func (a *app) nodesTestCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "test [node...]",
 		Short: "Measure each node by fetching a URL through it (all nodes by default)",
-		Long: `Start a private Xray instance per node and time one request through it,
+		Long: `Start a private engine per node and time one request through it,
 leaving by the same path celare's tunnel uses: the system's current route
 out for the server's IP family. Needs no daemon
 and doesn't touch the running tunnel.`,
@@ -60,7 +63,13 @@ and doesn't touch the running tunnel.`,
 						results[i] = testResult{Node: e.Name, Result: probe.Result{Error: err.Error()}}
 						return
 					}
-					results[i] = testResult{Node: e.Name, Interface: up.Interface, Result: probe.Node(cmd.Context(), n, target, timeout, up.Interface)}
+					session, err := a.openProbe(n, up.Interface)
+					if err != nil {
+						results[i] = testResult{Node: e.Name, Interface: up.Interface, Result: probe.Result{Error: err.Error()}}
+						return
+					}
+					defer session.Close()
+					results[i] = testResult{Node: e.Name, Interface: up.Interface, Result: session.Test(cmd.Context(), target, timeout)}
 				}()
 			}
 			wg.Wait()
@@ -108,4 +117,23 @@ func pick(es []library.Entry, names []string) ([]library.Entry, error) {
 		out = append(out, e)
 	}
 	return out, nil
+}
+
+func (a *app) openProbe(n node.Node, iface string) (*probe.Session, error) {
+	if n.Protocol != node.Continuity {
+		return probe.Open(n, iface)
+	}
+	cfg, err := a.loadConfig()
+	if err != nil {
+		return nil, err
+	}
+	def := cfg.Default
+	if def == "" {
+		def = config.Proxy
+	}
+	p, err := system.OpenPacketProbe(daemon.Spec{Node: n, Default: def, Rules: cfg.Rules, DNS: cfg.DNS}, iface, a.env.ConfigDir)
+	if err != nil {
+		return nil, err
+	}
+	return probe.OpenPacket(p), nil
 }

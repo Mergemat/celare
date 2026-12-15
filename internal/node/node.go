@@ -13,16 +13,17 @@ import (
 )
 
 type Node struct {
-	Name       string `json:"name,omitempty"`
-	Protocol   string `json:"protocol,omitempty"`
-	Address    string `json:"address,omitempty"`
-	Port       int    `json:"port,omitempty"`
-	Username   string `json:"username,omitempty"`
-	Password   string `json:"password,omitempty"`
-	UUID       string `json:"uuid,omitempty"`
-	Flow       string `json:"flow,omitempty"`
-	Encryption string `json:"encryption,omitempty"`
-	Cipher     string `json:"cipher,omitempty"`
+	Packet     PacketOptions `json:"packet,omitzero"`
+	Name       string        `json:"name,omitempty"`
+	Protocol   string        `json:"protocol,omitempty"`
+	Address    string        `json:"address,omitempty"`
+	Port       int           `json:"port,omitempty"`
+	Username   string        `json:"username,omitempty"`
+	Password   string        `json:"password,omitempty"`
+	UUID       string        `json:"uuid,omitempty"`
+	Flow       string        `json:"flow,omitempty"`
+	Encryption string        `json:"encryption,omitempty"`
+	Cipher     string        `json:"cipher,omitempty"`
 	// PortHopping is a Hysteria2 port range such as "20000-30000".
 	PortHopping string    `json:"portHopping,omitempty"`
 	Obfs        Obfs      `json:"obfs,omitzero"`
@@ -106,6 +107,9 @@ func ParseLink(uri string) (Node, error) {
 	port, err := strconv.Atoi(u.Port())
 	if err != nil {
 		return Node{}, fmt.Errorf("share link has invalid port %q", u.Port())
+	}
+	if u.Scheme == Continuity {
+		return continuityLink(u, port)
 	}
 	if u.Scheme == LocalSOCKS {
 		return localSOCKS(u, port)

@@ -25,7 +25,7 @@ import (
 	"github.com/Mergemat/celare/internal/xrayconf"
 )
 
-// Engine is a running Xray.
+// Engine owns one running tunnel.
 type Engine interface {
 	io.Closer
 	// Done is closed once the engine has exited, closed or not.
@@ -34,6 +34,7 @@ type Engine interface {
 
 // Tunnel implements daemon.Tunnel.
 type Tunnel struct {
+	StartPacket func(PacketPlan) (PacketEngine, error)
 	// StartEngine starts Xray with a JSON config.
 	StartEngine func(configJSON []byte) (Engine, error)
 	// Lookup resolves the server's domain before DNS moves into the tunnel.
@@ -129,7 +130,27 @@ func (t *Tunnel) ResolveUpstream(n node.Node, ours string) (node.Node, netconf.R
 	if err != nil {
 		return n, netconf.Route{}, err
 	}
-	up, err := t.Upstream(ours, n.Address)
+	routes, err := t.routes()
+	if err != nil {
+		return n, netconf.Route{}, err
+	}
+	return chooseUplink(n, routes, ours)
+}
+
+func chooseUplink(n node.Node, routes []netconf.Route, ours string) (node.Node, netconf.Route, error) {
+	if n.Protocol == node.Continuity {
+		if err := n.ValidateContinuity(); err != nil {
+			return n, netconf.Route{}, err
+		}
+	}
+	up, err := upstream(routes, ours, n.Address)
+	if err != nil && n.Protocol == node.Continuity && n.Packet.Alternate != "" {
+		alt := netip.MustParseAddrPort(n.Packet.Alternate)
+		primary := netip.AddrPortFrom(netip.MustParseAddr(n.Address), uint16(n.Port))
+		n.Packet.Alternate = primary.String()
+		n.Address, n.Port = alt.Addr().String(), int(alt.Port())
+		up, err = upstream(routes, ours, n.Address)
+	}
 	return n, up, err
 }
 
@@ -221,7 +242,7 @@ func (t *Tunnel) Start(s daemon.Spec) error {
 	if err != nil {
 		return err
 	}
-	up, err := upstream(routes, "", n.Address)
+	n, up, err := chooseUplink(n, routes, "")
 	if err != nil {
 		return err
 	}
@@ -242,28 +263,44 @@ func (t *Tunnel) Start(s daemon.Spec) error {
 	}
 	clock.lap("checks")
 
-	dns := s.DNS
-	if len(dns) == 0 {
-		dns = config.DefaultDNS
-	}
-	cfg, err := xrayconf.Config(xrayconf.Plan{
-		Node:          n,
-		Default:       s.Default,
-		Rules:         s.Rules,
-		DNS:           dns,
-		TUN:           &xrayconf.TUN{Name: sess.Tun, MTU: 1500},
-		BindInterface: up.Interface,
-		LogLevel:      logLevel(t.XrayLog),
-		LogFile:       t.XrayLog,
-	})
-	if err != nil {
-		return err
-	}
-	if t.XrayLog != "" {
-		os.WriteFile(t.XrayLog, nil, 0o644)
-	}
-	if sess.engine, err = t.StartEngine(cfg); err != nil {
-		return err
+	var core PacketEngine
+	if n.Protocol == node.Continuity {
+		if t.StartPacket == nil {
+			return errors.New("continuity-core is unavailable")
+		}
+		plan, err := packetPlan(s, n, sess)
+		if err != nil {
+			return err
+		}
+		core, err = t.StartPacket(plan)
+		if err != nil {
+			return err
+		}
+		sess.engine = core
+	} else {
+		dns := s.DNS
+		if len(dns) == 0 {
+			dns = config.DefaultDNS
+		}
+		cfg, err := xrayconf.Config(xrayconf.Plan{
+			Node:          n,
+			Default:       s.Default,
+			Rules:         s.Rules,
+			DNS:           dns,
+			TUN:           &xrayconf.TUN{Name: sess.Tun, MTU: 1500},
+			BindInterface: up.Interface,
+			LogLevel:      logLevel(t.XrayLog),
+			LogFile:       t.XrayLog,
+		})
+		if err != nil {
+			return err
+		}
+		if t.XrayLog != "" {
+			os.WriteFile(t.XrayLog, nil, 0o644)
+		}
+		if sess.engine, err = t.StartEngine(cfg); err != nil {
+			return err
+		}
 	}
 	if err := t.writeRestore(sess); err != nil {
 		sess.engine.Close()
@@ -284,8 +321,13 @@ func (t *Tunnel) Start(s daemon.Spec) error {
 	}
 	clock.lap("dns")
 	// With the tunnel's routes in place, the server must still be
-	// reachable the way Xray dials it, or every connection would fail.
-	if err := t.reach(n, up.Interface); err != nil {
+	// reachable on the selected uplink.
+	if core != nil {
+		err = core.Check()
+	} else {
+		err = t.reach(n, up.Interface)
+	}
+	if err != nil {
 		t.undo(sess)
 		return fmt.Errorf("the server %s:%d stopped answering over %s once traffic was routed into the tunnel: %v; changes undone", n.Address, n.Port, up.Interface, err)
 	}
@@ -301,6 +343,9 @@ func (t *Tunnel) Start(s daemon.Spec) error {
 // reach checks the server the way Xray dials it, where that can be
 // checked (TCP).
 func (t *Tunnel) reach(n node.Node, iface string) error {
+	if n.Protocol == node.Continuity {
+		return nil
+	} // checked over mTLS by the core itself
 	if n.Protocol == node.LocalSOCKS {
 		return CheckLocalSOCKS(n)
 	}
@@ -471,6 +516,9 @@ func (t *Tunnel) writeRestore(s *session) error {
 // be up already. The domain is kept wherever the server sees it: the TLS
 // server name and HTTP host headers.
 func (t *Tunnel) pinAddress(n node.Node) (node.Node, error) {
+	if n.Protocol == node.Continuity {
+		return n, n.ValidateContinuity()
+	}
 	host := n.Address
 	if net.ParseIP(host) != nil {
 		return n, nil
@@ -518,7 +566,7 @@ func logLevel(file string) string {
 // CanReach can check. Hysteria2, WireGuard and mKCP run over UDP.
 func UsesTCP(n node.Node) bool {
 	switch {
-	case n.Protocol == "hysteria2", n.Protocol == "wireguard", n.Transport.Type == "kcp":
+	case n.Protocol == node.Continuity, n.Protocol == "hysteria2", n.Protocol == "wireguard", n.Transport.Type == "kcp":
 		return false
 	case (n.Transport.Type == "xhttp" || n.Protocol == "masque") && n.Security.Type == "tls" && len(n.Security.ALPN) == 1 && n.Security.ALPN[0] == "h3":
 		return false

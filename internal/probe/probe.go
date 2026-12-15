@@ -1,7 +1,4 @@
-// Package probe checks whether a node carries traffic by running a
-// private Xray instance with a SOCKS inbound and fetching a URL through
-// it. Bound to the physical interface, it tests the exact path celare's
-// tunnel uses, regardless of any other VPN or celare's own routes.
+// Package probe measures HTTP traffic through a private engine bound to an uplink.
 package probe
 
 import (
@@ -67,8 +64,21 @@ func measure(ctx context.Context, n node.Node, target string, timeout time.Durat
 // Session keeps one private engine, bound to the original upstream, across
 // downloads. Each request uses a new SOCKS stream and origin connection.
 type Session struct {
-	engine *engine.Engine
+	engine io.Closer
+	dial   func(context.Context, string, string) (net.Conn, error)
 	proxy  *url.URL
+}
+
+// OpenPacket keeps the packet engine available across benchmark rounds.
+func OpenPacket(p interface {
+	io.Closer
+	DialContext(context.Context, string, string) (net.Conn, error)
+}) *Session {
+	return &Session{engine: p, dial: p.DialContext}
+}
+
+func (s *Session) Test(ctx context.Context, target string, timeout time.Duration) Result {
+	return s.fetch(ctx, target, timeout, 0)
 }
 
 // Open starts a private SOCKS listener. The caller must close the session.
@@ -105,7 +115,13 @@ func (s *Session) Download(ctx context.Context, target string, timeout time.Dura
 }
 
 func (s *Session) fetch(ctx context.Context, target string, timeout time.Duration, size int64) Result {
-	client := &http.Client{Timeout: timeout, Transport: &http.Transport{Proxy: http.ProxyURL(s.proxy), DisableKeepAlives: true}}
+	tr := &http.Transport{DisableKeepAlives: true}
+	if s.dial != nil {
+		tr.DialContext = s.dial
+	} else {
+		tr.Proxy = http.ProxyURL(s.proxy)
+	}
+	client := &http.Client{Timeout: timeout, Transport: tr}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		return Result{Error: err.Error()}

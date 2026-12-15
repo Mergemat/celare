@@ -1,0 +1,72 @@
+# Continuity for macOS
+
+This experimental profile uses a separate packet process. Celare opens
+the utun, passes its descriptor to the core and manages routes, DNS and
+recovery. The core runs as the service owner. It reaches the authenticated
+gateway over the selected uplink. No loopback proxy is required.
+
+## What is supported
+
+Use a configuration with default `proxy`, no split rules and one public
+IP-based DoH URL such as the default `https://1.1.1.1/dns-query`.
+The core forwards public web connections on TCP ports 80 and 443.
+UDP on 443 is opt-in and requires a gateway grant. Other ports may fail.
+This is unsuitable for a session that depends on SSH or arbitrary TCP
+or UDP ports. The host can still send traffic outside utun through other
+routes. This integration has no kill switch.
+
+## Local setup
+
+Use matching versions of the application, daemon, packet core and gateway.
+An administrator installs the verified macOS executable at
+`/Library/PrivilegedHelperTools/continuity-core` with owner root and mode
+0755. The daemon checks its path and refuses symlinks or writable parent
+directories. The core is distributed separately. A node link cannot
+install it or specify another binary.
+
+The gateway needs a web-enabled device entry and support for the
+authenticated packet readiness check. Generate a different device
+identity for each installation. Exchange only public certificates.
+In the configuration directory (normally `~/.config/celare`), create
+`continuity/laptop/` accessible only by the account running the client.
+It contains these files.
+
+| File | Contents |
+| --- | --- |
+| `device.key` | Private device key, mode 0600 |
+| `device.pem` | Device certificate authorized at the gateway |
+| `gateway.pem` | Gateway certificate with the configured IP addresses |
+
+Replace the documentation addresses in the example. Paste a manual link
+into the menu or use the CLI. Subscriptions cannot reference a local
+identity.
+
+```sh
+celare nodes add 'continuity://laptop@192.0.2.10:443?alt=%5B2001:db8::10%5D:443&udp=1#Lab'
+celare nodes test Lab
+```
+
+The device name is 1–48 letters, digits, underscores or hyphens and
+starts with a letter or digit. Optional `alt` specifies another address
+family on the same gateway. Optional `queue=1` enables combined opens on
+warm TCP/443 paths. Use `celare nodes bench` for downloads. Both CLI
+checks run a disposable user-owned packet device without changing the
+system network. Run them as the device owner. Throughput includes the
+local packet simulator. HTTP timing starts after engine initialization.
+
+On connect, the daemon requires a gateway grant before and after changing
+routes. It also uses the existing traffic verification and rollback
+mechanisms. The grant alone does not establish end-to-end reachability.
+Keep a separate recovery path during live validation.
+
+## Isolated integration test
+
+```sh
+COUNT=20 sh docs/test-packet-core.sh ../continuity
+```
+
+This uses the two local checkouts, synthetic addresses and loopback
+fixtures. It exercises the launcher, readiness checks, TCP recovery,
+concurrent UDP flows, probe shutdown and unexpected child exit. Route
+and DNS operations are simulated. The test does not install binaries or
+validate a real privileged utun or the launchd privilege drop.

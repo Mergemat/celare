@@ -29,6 +29,9 @@ For public endpoints, Xray requires TLS or another supported encryption method f
 For a separate local transport, add a [pinned SOCKS5 service](docs/local-socks.md)
 manually. Its process manages the physical uplink and stays outside Celare.
 
+The experimental [Continuity profile](docs/continuity.md) runs a separate
+packet core with local device credentials. It currently supports web traffic.
+
 ## Compare nodes
 
 Right-click a node and select **Test Download via Cloudflare (3 MB)** for three 1 MB transfers. The result stays in the context menu and tooltip for this session. This runs only on request.

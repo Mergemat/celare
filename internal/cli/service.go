@@ -20,6 +20,7 @@ import (
 	"github.com/Mergemat/celare/internal/api"
 	"github.com/Mergemat/celare/internal/daemon"
 	"github.com/Mergemat/celare/internal/engine"
+	"github.com/Mergemat/celare/internal/node"
 	"github.com/Mergemat/celare/internal/probe"
 	"github.com/Mergemat/celare/internal/system"
 	"github.com/spf13/cobra"
@@ -433,6 +434,9 @@ func (systemProbe) Probe(ctx context.Context, url string) error {
 // tunnel used, to tell a bad node from a tunnel fault.
 func diagnose(t *system.Tunnel) func(context.Context, *daemon.Spec) string {
 	return func(ctx context.Context, spec *daemon.Spec) string {
+		if spec.Node.Protocol == node.Continuity {
+			return "check the continuity-core installation, identity, gateway permissions and DNS in the daemon log"
+		}
 		n, up, err := t.ResolveUpstream(spec.Node, "")
 		if err != nil {
 			return err.Error()
@@ -454,10 +458,19 @@ func runDaemon(ctx context.Context, configDir string, owner int, socket string) 
 	if err != nil {
 		return err
 	}
-	engines := engine.NewPool(engine.Command{Argv: []string{self, "service", "xray"}})
-	defer engines.Close()
+	// Avoid starting an unused legacy child for packet-only sessions.
+	var engines *engine.Pool
+	defer func() {
+		if engines != nil {
+			engines.Close()
+		}
+	}()
 	tunnel := &system.Tunnel{
+		StartPacket: system.PacketLauncher(configDir, owner),
 		StartEngine: func(cfg []byte) (system.Engine, error) {
+			if engines == nil {
+				engines = engine.NewPool(engine.Command{Argv: []string{self, "service", "xray"}})
+			}
 			return engines.Start(cfg)
 		},
 		XrayLog:     filepath.Join(filepath.Dir(logPath), "xray.log"),

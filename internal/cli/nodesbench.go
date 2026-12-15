@@ -89,17 +89,19 @@ func (a *app) nodesBenchCmd() *cobra.Command {
 					var r probe.Result
 					if sessions[i] == nil {
 						n, up, err := (&system.Tunnel{}).ResolveUpstream(es[i].Node, ours)
-						if err == nil && reuse {
-							sessions[i], err = probe.Open(n, up.Interface)
+						if err == nil {
+							sessions[i], err = a.openProbe(n, up.Interface)
 						}
 						if err != nil {
 							r.Error = err.Error()
-						} else if !reuse {
-							r = probe.Download(ctx, n, target, timeout, up.Interface, size)
 						}
 					}
 					if sessions[i] != nil {
 						r = sessions[i].Download(ctx, target, timeout, size)
+						if !reuse {
+							sessions[i].Close()
+							sessions[i] = nil
+						}
 					}
 					b.Samples = append(b.Samples, r)
 				}

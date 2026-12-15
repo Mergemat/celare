@@ -31,6 +31,9 @@ func ParseSubscription(body []byte) ([]Node, []LineProblem) {
 			continue
 		}
 		n, err := ParseLink(line)
+		if n.Protocol == Continuity {
+			err = errors.New("continuity links must be added manually")
+		}
 		if n.Protocol == LocalSOCKS {
 			err = errors.New("local SOCKS links must be added manually")
 		}

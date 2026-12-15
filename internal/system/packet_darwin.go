@@ -1,0 +1,248 @@
+package system
+
+import (
+	"bufio"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/netip"
+	"net/url"
+	"os"
+	"os/exec"
+	"os/user"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/Mergemat/celare/internal/config"
+	"github.com/Mergemat/celare/internal/daemon"
+	"github.com/Mergemat/celare/internal/netconf"
+	"github.com/Mergemat/celare/internal/node"
+	"golang.org/x/sys/unix"
+)
+
+const corePath = "/Library/PrivilegedHelperTools/continuity-core"
+
+type PacketEngine interface {
+	Engine
+	Check() error
+}
+
+type PacketPlan struct {
+	Node                node.Node
+	Interface, Tun, DNS string
+}
+
+func packetPlan(s daemon.Spec, n node.Node, sess *session) (PacketPlan, error) {
+	if err := n.ValidateContinuity(); err != nil {
+		return PacketPlan{}, err
+	}
+	if s.Default != config.Proxy || len(s.Rules) != 0 {
+		return PacketPlan{}, errors.New("continuity requires default proxy with no split rules")
+	}
+	servers := s.DNS
+	if len(servers) == 0 {
+		servers = config.DefaultDNS
+	}
+	if len(servers) != 1 {
+		return PacketPlan{}, errors.New("continuity requires one DNS-over-HTTPS resolver")
+	}
+	u, err := url.Parse(servers[0])
+	if err != nil || u.Scheme != "https" || u.User != nil || u.Host == "" || u.Path != "/dns-query" || u.RawQuery != "" || u.Fragment != "" || u.Port() != "" && u.Port() != "443" {
+		return PacketPlan{}, errors.New("continuity requires https://IP/dns-query")
+	}
+	ip, err := netip.ParseAddr(u.Hostname())
+	if err != nil || ip.Is4In6() || ip.Zone() != "" || ip.IsPrivate() || !ip.IsGlobalUnicast() {
+		return PacketPlan{}, errors.New("continuity requires a public resolver IP")
+	}
+	return PacketPlan{n, sess.Interface, sess.Tun, ip.String()}, nil
+}
+
+// A fixed executable runs as the service's owning user, with no inherited
+// credentials or environment from launchd. Only it opens the user's keys.
+func PacketLauncher(configDir string, owner int) func(PacketPlan) (PacketEngine, error) {
+	return func(plan PacketPlan) (PacketEngine, error) {
+		if owner <= 0 || !filepath.IsAbs(configDir) {
+			return nil, errors.New("continuity requires a non-root owner and absolute configuration directory")
+		}
+		account, err := user.LookupId(strconv.Itoa(owner))
+		if err != nil {
+			return nil, err
+		}
+		gid, err := strconv.ParseUint(account.Gid, 10, 32)
+		if err != nil {
+			return nil, err
+		}
+		uid, err := strconv.ParseUint(account.Uid, 10, 32)
+		if err != nil || uid == 0 || gid == 0 {
+			return nil, errors.New("invalid continuity owner")
+		}
+		for path := corePath; path != "/"; path = filepath.Dir(path) {
+			info, err := os.Lstat(path)
+			if err != nil {
+				return nil, fmt.Errorf("check continuity-core installation: %w", err)
+			}
+			mode := info.Mode()
+			protected := info.Sys().(*syscall.Stat_t).Uid == 0 && mode.Perm()&0022 == 0 && mode&(os.ModeSymlink|os.ModeSetuid|os.ModeSetgid) == 0
+			valid := info.IsDir()
+			if path == corePath {
+				valid = mode.IsRegular() && mode.Perm()&1 != 0
+			}
+			if !protected || !valid {
+				return nil, errors.New("continuity-core needs a root-owned executable and protected installation directory")
+			}
+		}
+		dev, err := openPacketDevice(plan.Tun)
+		if err != nil {
+			return nil, err
+		}
+		cred := &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid)}
+		return startPacket(plan, dev, corePath, configDir, cred)
+	}
+}
+
+func openPacketDevice(name string) (*os.File, error) {
+	i, err := strconv.ParseUint(strings.TrimPrefix(name, "utun"), 10, 31)
+	if err != nil || name != "utun"+strconv.FormatUint(i, 10) {
+		return nil, errors.New("invalid tunnel name")
+	}
+	const control = 2
+	fd, err := unix.Socket(unix.AF_SYSTEM, unix.SOCK_DGRAM, control)
+	if err != nil {
+		return nil, err
+	}
+	unix.CloseOnExec(fd)
+	ok := false
+	defer func() {
+		if !ok {
+			unix.Close(fd)
+		}
+	}()
+	var info unix.CtlInfo
+	copy(info.Name[:], "com.apple.net.utun_control")
+	if err = unix.IoctlCtlInfo(fd, &info); err != nil {
+		return nil, err
+	}
+	if err = unix.Connect(fd, &unix.SockaddrCtl{ID: info.Id, Unit: uint32(i) + 1}); err != nil {
+		return nil, err
+	}
+	if err = unix.SetNonblock(fd, true); err != nil {
+		return nil, err
+	}
+	for _, args := range [][]string{{name, "inet", "169.254.10.2", netconf.TunnelDNS, "mtu", "1500", "up"}, {name, "inet6", "fd00:ce1a::2", "prefixlen", "128", "alias"}} {
+		if out, err := Exec("/sbin/ifconfig", args...); err != nil {
+			return nil, fmt.Errorf("configure packet interface: %w (%s)", err, strings.TrimSpace(out))
+		}
+	}
+	ok = true
+	return os.NewFile(uintptr(fd), name), nil
+}
+
+type packetProcess struct {
+	cmd   *exec.Cmd
+	in    io.WriteCloser
+	ready chan struct{}
+	done  chan struct{}
+	once  sync.Once
+}
+
+// startPacket takes ownership of dev including on errors. Production callers
+// supply the fixed installation path and a non-root credential.
+func startPacket(p PacketPlan, dev *os.File, binary, configDir string, cred *syscall.Credential) (PacketEngine, error) {
+	defer dev.Close()
+	if err := p.Node.ValidateContinuity(); err != nil {
+		return nil, err
+	}
+	base := filepath.Join(configDir, "continuity", p.Node.Username)
+	cfg := map[string]any{
+		"identity":           filepath.Join(base, "device"),
+		"server_certificate": filepath.Join(base, "gateway.pem"),
+		"interface":          p.Interface,
+		"remote":             net.JoinHostPort(p.Node.Address, strconv.Itoa(p.Node.Port)),
+		"alternate_remote":   p.Node.Packet.Alternate,
+		"udp":                p.Node.Packet.UDP,
+		"queue_start":        p.Node.Packet.QueueStart,
+		"dns_https_ip":       p.DNS,
+		"dns_link_local":     true,
+		"stats":              p.Tun != "",
+	}
+	cmd := exec.Command(binary, "--managed")
+	cmd.Dir = "/"
+	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: cred}
+	cmd.Env = []string{"PATH=/usr/bin:/bin"}
+	cmd.ExtraFiles = []*os.File{dev}
+	cmd.Stderr = os.Stderr
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		in.Close()
+		return nil, err
+	}
+	if err = cmd.Start(); err != nil {
+		in.Close()
+		out.Close()
+		return nil, err
+	}
+	proc := &packetProcess{cmd: cmd, in: in, done: make(chan struct{}), ready: make(chan struct{}, 1)}
+	go func() {
+		scan := bufio.NewScanner(out)
+		for scan.Scan() {
+			if scan.Text() != "continuity-ready-v1" {
+				break
+			}
+			select {
+			case proc.ready <- struct{}{}:
+			default:
+				proc.cmd.Process.Kill()
+			}
+		}
+		out.Close()
+		cmd.Wait()
+		close(proc.done)
+	}()
+	if err = json.NewEncoder(in).Encode(cfg); err == nil {
+		err = proc.wait()
+	}
+	if err != nil {
+		proc.Close()
+		return nil, err
+	}
+	return proc, nil
+}
+func (p *packetProcess) wait() error {
+	select {
+	case <-p.done:
+		return errors.New("continuity-core exited before gateway confirmation")
+	case <-time.After(8 * time.Second):
+		return errors.New("continuity gateway check timed out")
+	case <-p.ready:
+		return nil
+	}
+}
+func (p *packetProcess) Check() error {
+	if _, err := io.WriteString(p.in, "check\n"); err != nil {
+		return err
+	}
+	return p.wait()
+}
+func (p *packetProcess) Done() <-chan struct{} { return p.done }
+func (p *packetProcess) Close() error {
+	p.once.Do(func() {
+		p.in.Close()
+		select {
+		case <-p.done:
+		case <-time.After(2 * time.Second):
+			p.cmd.Process.Kill()
+			<-p.done
+		}
+	})
+	return nil
+}
