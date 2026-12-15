@@ -5,6 +5,23 @@ the utun, passes its descriptor to the core and manages routes, DNS and
 recovery. The core runs as the service owner. It reaches the authenticated
 gateway over the selected uplink. No loopback proxy is required.
 
+## Pair with a VPS
+
+Use Celare 0.3.0 or later. Replace `YOUR_VPS` with a Linux host where you can log in as root over SSH.
+Allow TCP and UDP on port 8443. On your Mac, run
+
+```sh
+brew install mergemat/tap/continuity
+continuity setup root@YOUR_VPS --all-ports
+```
+
+The installer sets up both ends, exchanges only public certificates and checks the **My VPS** profile.
+It leaves the system tunnel in place. Omit `--all-ports` to restrict the device to web ports.
+Setup pairs one Mac and uses 90-day certificates. [Install, retry, or roll back a connection](https://github.com/Mergemat/continuity/blob/v0.1.0/INSTALL.md).
+
+If you have custom split rules, review the requirements below before making changes.
+For additional devices or hand-written profiles, see [manual setup](#first-use-with-celare-030).
+
 ## What is supported
 
 Use a configuration with default `proxy`, no split rules and one public
@@ -49,9 +66,10 @@ The host can still send traffic outside utun through other routes. This integrat
 
 The [Continuity 0.1.0 release](https://github.com/Mergemat/continuity/releases/tag/v0.1.0)
 provides the macOS core and the Linux gateway separately. See the
-[installation guide](https://github.com/Mergemat/continuity/blob/v0.1.0/INSTALL.md)
-for archive verification, server setup and certificate exchange. The
-generated identities expire after seven days. Plan renewal on both ends.
+[manual installation guide](https://github.com/Mergemat/continuity/blob/v0.1.0/MANUAL.md)
+for archive verification, server setup and certificate exchange. A bare
+`continuity keygen` command with an identity prefix defaults to seven days.
+The pairing wizard and the manual example use 90 days. Plan renewal on both ends.
 
 Run `celare version` and `celare service status` before importing the new
 profile. If the service is missing or outdated, use the app's Update

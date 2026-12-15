@@ -29,11 +29,19 @@ For public endpoints, Xray requires TLS or another supported encryption method f
 For a separate local transport, add a [pinned SOCKS5 service](docs/local-socks.md)
 manually. Its process manages the physical uplink and stays outside Celare.
 
-The experimental [Continuity profile](docs/continuity.md) runs a separate
-packet core with local device credentials. Download the [macOS core and Linux
-gateway](https://github.com/Mergemat/continuity/releases) separately.
-For a new dedicated installation, start with `celare config init --continuity`.
-Existing profiles keep their routing rules.
+## Use your own VPS
+
+With Celare 0.3.0 or later, a Mac can pair with a [Continuity gateway](https://github.com/Mergemat/continuity).
+Use a Linux VPS with root SSH access and allow TCP and UDP on 8443. Replace `YOUR_VPS` with your SSH host.
+
+```sh
+brew install mergemat/tap/continuity
+continuity setup root@YOUR_VPS --all-ports
+```
+
+Setup tests **My VPS** without switching your VPN. Selecting it in Celare while connected switches immediately.
+This experimental profile needs a separate core and a configuration without split rules.
+[Setup and rollback](https://github.com/Mergemat/continuity/blob/v0.1.0/INSTALL.md) · [Advanced settings](docs/continuity.md)
 
 ## Compare nodes
 
