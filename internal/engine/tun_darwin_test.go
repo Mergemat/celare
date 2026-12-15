@@ -93,7 +93,11 @@ func TestTUNCarriesAppTraffic(t *testing.T) {
 // the race with the new connection's handler, which killed the engine
 // and left the tunnel dead until a reconnect.
 func TestTUNSurvivesConnectionsResetAtOnce(t *testing.T) {
-	apps, wire := startTUNWire(t, startUpstream(t))
+	// The TUN handler still owns each connection and races the reset.
+	// Dispatch the probes to an in-memory sink so 2,000 speculative
+	// loopback dials cannot starve the proxied HTTP checks.
+	blockProbes := config.Rule{Action: config.Block, Network: "tcp", Port: "443"}
+	apps, wire := startTUNWire(t, startUpstream(t), blockProbes)
 	client := appClient(apps)
 	if got := get(t, client, "http://example.test/"); got != "proxied" {
 		t.Fatalf("tunnel answered %q before the burst, want proxied", got)
@@ -228,12 +232,12 @@ type utun struct {
 }
 
 // startTUNWire also returns the apps' end of the utun, for raw packets.
-func startTUNWire(t testing.TB, serverPort int) (*wireguard.Net, *utun) {
+func startTUNWire(t testing.TB, serverPort int, rules ...config.Rule) (*wireguard.Net, *utun) {
 	t.Helper()
-	return startNodeTUN(t, node.Node{Protocol: "vless", Address: "127.0.0.1", Port: serverPort, UUID: testUUID, Encryption: "none"}, "")
+	return startNodeTUN(t, node.Node{Protocol: "vless", Address: "127.0.0.1", Port: serverPort, UUID: testUUID, Encryption: "none"}, "", rules...)
 }
 
-func startNodeTUN(t testing.TB, upstream node.Node, iface string) (*wireguard.Net, *utun) {
+func startNodeTUN(t testing.TB, upstream node.Node, iface string, rules ...config.Rule) (*wireguard.Net, *utun) {
 	t.Helper()
 	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_DGRAM, 0)
 	if err != nil {
@@ -249,6 +253,7 @@ func startNodeTUN(t testing.TB, upstream node.Node, iface string) (*wireguard.Ne
 	cfg, err := xrayconf.Config(xrayconf.Plan{
 		Node: upstream, BindInterface: iface,
 		Default: config.Proxy,
+		Rules:   rules,
 		DNS:     []string{"1.1.1.1"},
 		TUN:     &xrayconf.TUN{Name: "utun99", MTU: 1500},
 	})
