@@ -159,6 +159,47 @@ func TestContinuityStatus(t *testing.T) {
 	}
 }
 
+func TestContinuityUDPIngressStatus(t *testing.T) {
+	stats := &packetstats.Summary{UDP: packetstats.UDP{
+		Attempts: 2, Established: 2, LocalDrops: 3, IngressDropped: 7, IngressPending: 4, MaxQueueWaitMs: 240, MaxSendWaitMs: 130, SlowSends: 2, MaxQUICSmoothedRTTMs: 320,
+	}}
+	h := newHarnessWithDaemon(t, "", &api.SystemInfo{Continuity: stats})
+	code, env := h.runJSON("status")
+	var status api.Tunnel
+	if code != 0 || json.Unmarshal(env.Data, &status) != nil || status.System == nil || !cmp.Equal(stats, status.System.Continuity) {
+		t.Fatal("missing UDP ingress and send counters in status JSON")
+	}
+	code, out, _ := h.run("status")
+	for _, want := range []string{"3 local drops", "7 receive buffer drops", "4 unread at shutdown", "2 sends ≥100 ms", "max queue wait 240 ms", "max transport send 130 ms · max smoothed QUIC RTT 320 ms"} {
+		if code != 0 || !strings.Contains(out, want) {
+			t.Errorf("missing %q in %q", want, out)
+		}
+	}
+}
+
+func TestContinuityUDPSendThreshold(t *testing.T) {
+	for _, tc := range []struct {
+		udp  packetstats.UDP
+		show bool
+	}{
+		{packetstats.UDP{}, false},
+		{packetstats.UDP{MaxQueueWaitMs: 99, MaxSendWaitMs: 99, MaxQUICSmoothedRTTMs: 499}, false},
+		{packetstats.UDP{MaxQUICSmoothedRTTMs: 500}, true},
+		{packetstats.UDP{MaxQueueWaitMs: 100}, true},
+		{packetstats.UDP{MaxSendWaitMs: 100, SlowSends: 1}, true},
+		{packetstats.UDP{IngressPending: 1}, true},
+		{packetstats.UDP{IngressDropped: 1}, true},
+	} {
+		tc.udp.Attempts = 1
+		stats := &packetstats.Summary{UDP: tc.udp}
+		h := newHarnessWithDaemon(t, "", &api.SystemInfo{Continuity: stats})
+		if code, out, _ := h.run("status"); code != 0 || strings.Contains(out, "max queue wait") != tc.show || strings.Contains(out, "max transport send") != tc.show ||
+			strings.Contains(out, "smoothed QUIC RTT") != (tc.show && tc.udp.MaxQUICSmoothedRTTMs > 0) {
+			t.Errorf("unexpected UDP send status %q", out)
+		}
+	}
+}
+
 func TestContinuityRetryStatus(t *testing.T) {
 	stats := &packetstats.Summary{UDP: packetstats.UDP{
 		Attempts: 3, Established: 3, RetryFlows: 2, RetrySent: 4, RetryRequested: 6, RetryReceived: 5, RetryExtraBytes: 900,

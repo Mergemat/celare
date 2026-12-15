@@ -10,6 +10,8 @@ struct ContinuityHistory: Decodable, Sendable, Hashable {
     struct UDP: Decodable, Sendable, Hashable {
         let attempts, established, stalls: UInt64
         let recovered, retryFlows, retrySent, retryRequested, retryReceived: UInt64?
+        let ingressDropped, ingressPending, maxQueueWaitMs, maxSendWaitMs, slowSends: UInt64?
+        let maxQUICSmoothedRTTMs: UInt64?
     }
 
     let tcp: TCP
@@ -35,6 +37,17 @@ struct ContinuityHistory: Decodable, Sendable, Hashable {
         }
         if udp.attempts > 0 {
             lines.append("UDP · \(udp.established) of \(udp.attempts) established · \(count(udp.stalls, "stall"))")
+            let dropped = udp.ingressDropped ?? 0, pending = udp.ingressPending ?? 0
+            let queue = udp.maxQueueWaitMs ?? 0, send = udp.maxSendWaitMs ?? 0
+            let slow = udp.slowSends ?? 0, rtt = udp.maxQUICSmoothedRTTMs ?? 0
+            if dropped > 0 || pending > 0 {
+                lines.append("UDP · \(count(dropped, "receive buffer drop")) · \(pending) unread at shutdown")
+            }
+            if dropped > 0 || pending > 0 || slow > 0 || queue >= 100 || send >= 100 || rtt >= 500 {
+                lines.append("UDP max wait · queue \(queue) ms · transport send \(send) ms")
+                if rtt > 0 { lines.append("Gateway · max smoothed QUIC RTT \(rtt) ms") }
+                if slow > 0 { lines.append("UDP · \(count(slow, "send")) ≥100 ms") }
+            }
             if let recovered = udp.recovered, recovered > 0 {
                 lines.append("UDP repair · \(recovered) recovered")
             }

@@ -76,6 +76,15 @@ func printTunnel(w io.Writer, t api.Tunnel) {
 			fmt.Fprintln(w)
 			fmt.Fprintf(w, "      · %d flows with repair · %d parity frames · %d repair bytes · %d recovered · %d unpaired fragments\n",
 				udp.RepairFlows, udp.ParityReceived, udp.RepairBytesReceived, udp.Recovered, udp.UnpairedFragments)
+			if udp.IngressDropped > 0 || udp.IngressPending > 0 || udp.SlowSends > 0 ||
+				udp.MaxQueueWaitMs >= 100 || udp.MaxSendWaitMs >= 100 || udp.MaxQUICSmoothedRTTMs >= 500 {
+				fmt.Fprintf(w, "      · %d receive buffer drops · %d unread at shutdown · %d sends ≥100 ms · max queue wait %d ms · max transport send %d ms",
+					udp.IngressDropped, udp.IngressPending, udp.SlowSends, udp.MaxQueueWaitMs, udp.MaxSendWaitMs)
+				if udp.MaxQUICSmoothedRTTMs > 0 {
+					fmt.Fprintf(w, " · max smoothed QUIC RTT %d ms", udp.MaxQUICSmoothedRTTMs)
+				}
+				fmt.Fprintln(w)
+			}
 			if udp.RetryFlows > 0 {
 				fmt.Fprintf(w, "      · %d flows with retry · %d repeats sent · %d replies requested · %d repeats received · %d extra outbound bytes\n",
 					udp.RetryFlows, udp.RetrySent, udp.RetryRequested, udp.RetryReceived, udp.RetryExtraBytes)

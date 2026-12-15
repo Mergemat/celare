@@ -121,6 +121,66 @@ func TestUDPRetryReports(t *testing.T) {
 	}
 }
 
+func TestUDPIngressAndSendWait(t *testing.T) {
+	var h History
+	now := time.Now()
+	h.record([]byte(udpLine), now)
+	h.record([]byte(`{"ok":true,"durationMs":1,"udpIngressDropped":90,"udpIngressPending":90,"maxUDPQueueWaitMs":999,"maxUDPSendWaitMs":900,"maxQUICSmoothedRTTMs":999,"udpSlowSends":90}`), now)
+	b, err := json.Marshal(h.snapshot(now))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"ingressDropped", "ingressPending", "maxQueueWaitMs", "maxSendWaitMs", "maxQUICSmoothedRTTMs", "slowSends"} {
+		if bytes.Contains(b, []byte(key)) {
+			t.Errorf("legacy UDP and TCP reports should omit %s", key)
+		}
+	}
+	for _, line := range []string{
+		`{"udp":true,"established":true,"durationMs":810,"udpIngressDropped":3,"udpIngressPending":2,"maxUDPQueueWaitMs":90,"maxUDPSendWaitMs":301,"maxQUICSmoothedRTTMs":543,"udpSlowSends":1,"localDrops":6,"token":"private"}`,
+		`{"udp":true,"established":true,"durationMs":512,"udpIngressDropped":1,"udpIngressPending":3,"maxUDPQueueWaitMs":202,"maxUDPSendWaitMs":110,"maxQUICSmoothedRTTMs":333,"udpSlowSends":2}`,
+		`{"udp":true,"established":true,"durationMs":1,"udpIngressDropped":-1}`,
+		`{"udp":true,"established":true,"durationMs":1,"udpIngressPending":"private"}`,
+		`{"udp":true,"established":true,"durationMs":1,"maxUDPQueueWaitMs":-1}`,
+		`{"udp":true,"established":true,"durationMs":1,"maxUDPSendWaitMs":-1}`,
+		`{"udp":true,"established":true,"durationMs":1,"udpSlowSends":0.5}`,
+		`{"udp":true,"established":true,"durationMs":1,"maxQUICSmoothedRTTMs":-1}`,
+		`{"udp":true,"established":true,"durationMs":1,"maxQUICSmoothedRTTMs":"private"}`,
+	} {
+		h.record([]byte(line), now)
+	}
+	s := h.snapshot(now)
+	if s.TCP.Flows != 1 || s.UDP.Attempts != 3 || s.UDP.LocalDrops != 8 || s.UDP.IngressDropped != 4 ||
+		s.UDP.IngressPending != 5 || s.UDP.MaxQueueWaitMs != 202 || s.UDP.MaxSendWaitMs != 301 ||
+		s.UDP.MaxQUICSmoothedRTTMs != 543 || s.UDP.SlowSends != 3 {
+		t.Fatalf("incorrect UDP counts or send wait: %+v", s)
+	}
+	b, err = json.Marshal(s.UDP)
+	if err != nil || bytes.Contains(b, []byte("private")) || bytes.Contains(b, []byte("udpIngress")) {
+		t.Fatal("unexpected UDP summary fields", err)
+	}
+	for _, field := range []string{`"ingressDropped":4`, `"ingressPending":5`, `"maxQueueWaitMs":202`, `"maxSendWaitMs":301`, `"maxQUICSmoothedRTTMs":543`, `"slowSends":3`} {
+		if !bytes.Contains(b, []byte(field)) {
+			t.Errorf("missing %s", field)
+		}
+	}
+}
+
+func TestQUICSmoothedRTTExpiresAcrossMixedUDPTransports(t *testing.T) {
+	var h History
+	now := time.Now()
+	// An association can use both HTTP/3 and HTTP/2 and still report a sample.
+	h.record([]byte(`{"udp":true,"established":true,"udpStream":true,"udpStreamH2":true,"durationMs":5000,"maxQUICSmoothedRTTMs":650}`), now)
+	h.record([]byte(`{"udp":true,"established":true,"udpStream":true,"udpStreamH2":true,"durationMs":100,"maxQUICSmoothedRTTMs":0}`), now.Add(time.Second))
+	if got := h.snapshot(now.Add(time.Second)).UDP.MaxQUICSmoothedRTTMs; got != 650 {
+		t.Fatalf("mixed transport RTT = %d, want 650", got)
+	}
+	s := h.snapshot(now.Add(window))
+	b, err := json.Marshal(s.UDP)
+	if err != nil || s.UDP.StreamH2Flows != 1 || bytes.Contains(b, []byte("maxQUICSmoothedRTTMs")) {
+		t.Fatal("HTTP/2-only history should omit the expired RTT", err)
+	}
+}
+
 func TestUploadQueueWait(t *testing.T) {
 	var h History
 	now := time.Now()

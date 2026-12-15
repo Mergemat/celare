@@ -57,10 +57,18 @@ type UDP struct {
 	Sent                uint64 `json:"sent"`
 	Received            uint64 `json:"received"`
 	LocalDrops          uint64 `json:"localDrops"`
+	IngressDropped      uint64 `json:"ingressDropped,omitempty"`
+	IngressPending      uint64 `json:"ingressPending,omitempty"`
+	MaxQueueWaitMs      uint64 `json:"maxQueueWaitMs,omitempty"`
+	MaxSendWaitMs       uint64 `json:"maxSendWaitMs,omitempty"`
+	SlowSends           uint64 `json:"slowSends,omitempty"`
 	Recovered           uint64 `json:"recovered"`
 	UnpairedFragments   uint64 `json:"unpairedFragments"`
 	MaxSetupMs          uint64 `json:"maxSetupMs"`
 	MaxDurationMs       uint64 `json:"maxDurationMs"`
+
+	// Passive samples from pooled HTTP/3 connections. Zero means unavailable.
+	MaxQUICSmoothedRTTMs uint64 `json:"maxQUICSmoothedRTTMs,omitempty"`
 }
 
 // The core emits one object per finished flow. Require its discriminator
@@ -90,6 +98,11 @@ type report struct {
 	Sent                uint64  `json:"sent"`
 	Received            uint64  `json:"received"`
 	LocalDrops          uint64  `json:"localDrops"`
+	UDPIngressDropped   uint64  `json:"udpIngressDropped"`
+	UDPIngressPending   uint64  `json:"udpIngressPending"`
+	MaxUDPQueueWaitMs   uint64  `json:"maxUDPQueueWaitMs"`
+	MaxUDPSendWaitMs    uint64  `json:"maxUDPSendWaitMs"`
+	UDPSlowSends        uint64  `json:"udpSlowSends"`
 	Recovered           uint64  `json:"recovered"`
 	UnpairedFragments   uint64  `json:"unpairedFragments"`
 	ParityReceived      uint64  `json:"parityReceived"`
@@ -98,6 +111,8 @@ type report struct {
 	RetryRequested      uint64  `json:"retryRequested"`
 	RetryReceived       uint64  `json:"retryReceived"`
 	RetryExtraBytes     uint64  `json:"retryExtraBytes"`
+
+	MaxQUICSmoothedRTTMs uint64 `json:"maxQUICSmoothedRTTMs"`
 }
 
 const (
@@ -235,6 +250,16 @@ func (h *History) snapshot(now time.Time) *Summary {
 			u.Sent += r.Sent
 			u.Received += r.Received
 			u.LocalDrops += r.LocalDrops
+			// Receive buffer overflows and unread packets at shutdown
+			// are distinct from the core's existing local drop counter.
+			u.IngressDropped += r.UDPIngressDropped
+			u.IngressPending += r.UDPIngressPending
+			// Datagram age at dequeue and time in transport send are
+			// independent maxima, possibly from different packets.
+			u.MaxQueueWaitMs = max(u.MaxQueueWaitMs, r.MaxUDPQueueWaitMs)
+			u.MaxSendWaitMs = max(u.MaxSendWaitMs, r.MaxUDPSendWaitMs)
+			u.MaxQUICSmoothedRTTMs = max(u.MaxQUICSmoothedRTTMs, r.MaxQUICSmoothedRTTMs)
+			u.SlowSends += r.UDPSlowSends
 			u.ParityReceived += r.ParityReceived
 			u.RepairBytesReceived += r.RepairBytesReceived
 			u.Recovered += r.Recovered

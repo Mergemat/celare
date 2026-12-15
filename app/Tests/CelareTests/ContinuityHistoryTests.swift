@@ -50,6 +50,29 @@ struct ContinuityHistoryTests {
         #expect(rows.contains("Replies · 0 requested · 0 repeats received"))
     }
 
+    @Test func udpQueueAndTransportTimingAreSeparate() throws {
+        func rows(_ fields: String) throws -> [String] {
+            let tunnel = try status("""
+            {"tcp":{"flows":0,"failed":0,"stalls":0},"udp":{"attempts":2,"established":2,"stalls":0,\(fields)}}
+            """)
+            return try #require(tunnel.system?.continuity?.menuLines)
+        }
+
+        let fast = try rows(#""maxQueueWaitMs":99,"maxSendWaitMs":99,"maxQUICSmoothedRTTMs":499"#)
+        #expect(fast.count == 2)
+        let distant = try rows(#""maxQUICSmoothedRTTMs":500"#)
+        #expect(distant.last == "Gateway · max smoothed QUIC RTT 500 ms")
+        let queued = try rows(#""maxQueueWaitMs":100,"maxSendWaitMs":5,"maxQUICSmoothedRTTMs":0"#)
+        #expect(queued.last == "UDP max wait · queue 100 ms · transport send 5 ms")
+        let slow = try rows(#""maxQueueWaitMs":4,"maxSendWaitMs":210,"slowSends":1"#)
+        #expect(slow.contains("UDP max wait · queue 4 ms · transport send 210 ms"))
+        #expect(slow.last == "UDP · 1 send ≥100 ms")
+        let buffered = try rows(#""ingressDropped":2,"ingressPending":3,"maxQueueWaitMs":18,"maxSendWaitMs":7,"maxQUICSmoothedRTTMs":230"#)
+        #expect(buffered.contains("UDP · 2 receive buffer drops · 3 unread at shutdown"))
+        #expect(buffered.contains("UDP max wait · queue 18 ms · transport send 7 ms"))
+        #expect(buffered.last == "Gateway · max smoothed QUIC RTT 230 ms")
+    }
+
     @Test func badDiagnosticsDoNotBreakStatus() throws {
         let old = SystemInfo(interface: "en0", tun: "utun7")
         let legacy = Data(#"{"interface":"en0","tun":"utun7"}"#.utf8)
@@ -57,6 +80,8 @@ struct ContinuityHistoryTests {
         for invalid in [
             "null", "{}", "false", #""private""#,
             #"{"tcp":{"flows":-2,"failed":1,"stalls":1},"udp":{"attempts":1,"established":1,"stalls":0}}"#,
+            #"{"tcp":{"flows":2,"failed":1,"stalls":1},"udp":{"attempts":1,"established":1,"stalls":0,"maxQueueWaitMs":-1}}"#,
+            #"{"tcp":{"flows":2,"failed":1,"stalls":1},"udp":{"attempts":1,"established":1,"stalls":0,"maxQUICSmoothedRTTMs":"private"}}"#,
             #"{"tcp":{"flows":2,"failed":1,"stalls":1},"udp":{"attempts":1,"established":1,"stalls":0,"retrySent":"private"}}"#,
             #"{"tcp":{"flows":2,"failed":1,"stalls":1},"udp":{"attempts":1,"established":1,"stalls":0},"lastReport":"private"}"#,
         ] {

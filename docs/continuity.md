@@ -50,9 +50,10 @@ The host can still send traffic outside utun through other routes. This integrat
 Use matching versions of the application, daemon, packet core and gateway.
 An administrator installs the verified macOS executable at
 `/Library/PrivilegedHelperTools/continuity-core` with owner root and mode
-0755. The daemon checks its path and refuses symlinks or writable parent
-directories. The core is distributed separately. A node link cannot
-install it or specify another binary.
+0755. The daemon rejects symlinks and requires the executable and its
+parent directories to be root-owned with no group or other write access.
+The core is distributed separately. A node link cannot install it or
+specify another binary.
 
 The gateway needs a web-enabled device entry and support for the
 authenticated packet readiness check. Generate a different device
@@ -81,11 +82,14 @@ starts with a letter or digit. Optional `alt` specifies another address
 family on the same gateway. With an updated core, UDP handshakes
 start 100 ms apart if the first address is silent. New flows prefer
 the last successful attachment. Upgrade the gateway as well to keep
-a single session slot when an opening response is lost. Optional `queue=1` enables combined opens on
-warm TCP/443 paths. Use `celare nodes bench` for downloads. Both CLI
-checks run a disposable user-owned packet device without changing the
-system network. Run them as the device owner. Throughput includes the
-local packet simulator. HTTP timing starts after engine initialization.
+a single session slot when an opening response is lost. Optional `queue=1`
+enables combined opens on warm TCP/443 paths.
+
+For downloads, use `celare nodes bench` with a node name, an HTTPS URL
+(`--url`) and the expected size (`--bytes`). Run both checks as the device
+owner. They use an isolated packet simulator without changing the system
+network. Throughput includes the simulator. HTTP timing starts after
+engine initialization.
 
 On connect, the daemon requires a gateway grant before and after changing
 routes. It also uses the existing traffic verification and rollback
@@ -94,40 +98,86 @@ Keep a separate recovery path during live validation.
 
 ## After a slowdown or reconnect
 
-In the macOS menu, open **More (…) → Continuity History** to see
-recent completed flows across Continuity profiles. This submenu appears
-when a summary is available, including after a disconnect. It shows
-the latest report time, failures, stalls and, when used, repair and
-retry counts. The menu reads the existing status response. It does
-not start probes or save a log file.
+Open **More (…) → Continuity History** in the macOS menu or run
+`celare status`, even after disconnecting. The submenu appears when the
+daemon supplies a readable summary. It shows failures, stalls and recovery
+counts from the existing status response without starting a new probe.
+For the detailed summary, run `celare status --json` and look under
+`data.system.continuity`.
 
-Run `celare status` to see recent Continuity flow reports, even while
-disconnected. `celare status --json` adds `data.system.continuity` when
-reports are available. It includes the first and last report times,
-maximum flow lifetimes, TCP read, write and queue waits, and UDP setup
-times in milliseconds. A long flow lifetime alone says little about
-latency. Active flows and flows interrupted before reporting may be absent.
+**Check the last report time first.** The daemon combines up to 256
+completed flow reports from the last ten minutes across all Continuity
+profiles and reconnects. `firstReport` and `lastReport` record when the
+daemon received the reports. A long-lived UDP association may cover
+traffic from before that window. Its counters appear only when it ends.
+An abrupt core exit can prevent a final report. Isolated node tests and
+benchmarks do not contribute to this history.
 
-The service combines up to 256 reports from the last ten minutes across
-all Continuity profiles and reconnects. Restarting the service clears the
-history. Only counters, flags and timestamps are retained in memory.
-The service discards raw core stderr. A partial sample (`incomplete`)
-means the history filled, a line was oversized or the decoder queue filled.
+History survives a core restart and clears when the daemon exits. It
+contains only counters, flags and timestamps held in memory. The daemon
+discards raw core errors and other stderr. The history excludes packet
+contents, names, addresses and credentials. Other parts of the status
+response can identify the selected node or network interfaces.
 
-TCP `retries` includes retries on the same path (`samePathRetries`).
-The `lastH2` and `lastH3` counts group flows by their last reported
-HTTP transport. Missing or unrecognized paths contribute to neither count.
+**Partial history** in the menu or **partial sample** on the CLI
+(`incomplete: true`) means a recent report was overwritten, a line
+exceeded 4,096 bytes or the decoder queue filled. Even without this
+warning, active flows, missing reports and malformed records can leave
+gaps. Older versions may omit the summary or individual fields.
 
-UDP attempts count flow setups. `streamFlows` counts associations that
-used ordered delivery. Of these, `streamH2Flows` counts each association
-that used HTTP/2 at least once, even if it also used HTTP/3. Sent and
-received count independent directions, so their difference cannot
-measure packet loss. Recovered counts reconstructed replies. Unpaired
-fragments count received halves that never formed a pair, including
-cases where repair recovered the reply.
-`parityReceived` counts parity frames. `repairBytesReceived` includes those
-frames and the extra headers on protected replies. It excludes transport
-overhead and frames that never reached the decoder.
+### Checking for UDP congestion
+
+Under `data.system.continuity.udp`, compare `established` with `attempts`
+to see how many associations opened. `stalls` and `resumes` count events
+across these flows. `maxSetupMs` measures the longest setup, while
+`maxDurationMs` covers the longest flow lifetime. Neither tells you the
+current round-trip time.
+
+| UDP field | What it measures |
+| --- | --- |
+| `maxQueueWaitMs` | Greatest age of an outbound datagram when the core successfully read it from the local gVisor receive queue. |
+| `maxSendWaitMs` | Longest time the core spent inside a transport send call. |
+| `maxQUICSmoothedRTTMs` | Highest sampled smoothed round-trip time on a pooled HTTP/3 connection to the gateway. |
+| `slowSends` | Number of transport sends that took at least 100 ms. |
+| `ingressDropped` | Datagrams rejected because the local receive buffer overflowed. |
+| `ingressPending` | Datagrams the buffer accepted but the core had yet to read at flow shutdown. |
+
+The menu and CLI show timing details when either wait reaches 100 ms,
+smoothed QUIC RTT reaches 500 ms, a send is slow or either ingress count
+is positive. These include both waits and any available RTT sample.
+JSON omits zero values for these six fields but includes smaller nonzero
+timings. `localDrops` is a separate counter and excludes both ingress
+counts.
+
+The core samples QUIC RTT during routine activity checks while the UDP
+association uses HTTP/3. This adds no probe traffic. HTTP/2-only flows
+contribute no samples. High RTT with short local waits can point to delay
+on the shared connection to the gateway. This measurement excludes the
+path beyond the gateway and cannot time an individual datagram.
+
+A long queue wait with short sends suggests the client fell behind
+reading a burst. Buffer drops confirm local overflow. A high send wait
+with repeated slow sends suggests the transport was slow to accept more
+data, which can also let the queue build up. Unread packets at shutdown
+alone can reflect a flow closing during a burst. Compare a lighter workload
+after the previous reports expire to see whether the pattern recurs.
+The timing maxima may come from different packets or profiles. Do not
+add them to estimate end-to-end delay.
+
+### Delivery and recovery
+
+UDP `sent` and `received` count independent directions. Their difference
+cannot measure loss. `streamFlows` counts associations using ordered
+delivery. Of these, `streamH2Flows` counts each association that used
+HTTP/2 at least once, even if it also used HTTP/3.
+
+`repairFlows` counts associations using reply repair. `recovered` counts
+reconstructed replies.
+`unpairedFragments` counts received halves that never formed a pair,
+including cases where repair recovered the reply. `parityReceived` counts
+parity frames. `repairBytesReceived` includes those frames and the extra
+headers on protected replies. It excludes transport overhead and frames
+that never reached the decoder.
 
 For selective retries, `retryFlows` counts associations using this mode.
 `retrySent` counts repeated outbound datagrams. `retryRequested` counts
@@ -136,6 +186,12 @@ usable repeats of those replies. Reordering alone can trigger a request.
 `retryExtraBytes` counts outbound overhead before QUIC, including extra
 headers, control messages and repeated datagrams. Zero retry counters
 are omitted from JSON.
+
+In the `tcp` object, `failed` counts failed flows. `retries` includes
+retries on the same path (`samePathRetries`). The `lastH2` and `lastH3`
+counts group flows by their last reported HTTP transport. Missing or
+unrecognized paths contribute to neither count. The maximum read, write
+and queue waits are in milliseconds.
 
 ## Isolated integration test
 
