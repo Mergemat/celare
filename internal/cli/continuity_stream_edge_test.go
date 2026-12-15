@@ -24,6 +24,10 @@ func TestContinuityStreamOptionEdges(t *testing.T) {
 		"udp=1&stream=1&%73tream=1",
 		"udp=1&stream=1&stream=0",
 		"udp=1&stream=1&h2=1",
+		"retry=1",
+		"udp=1&retry=1&repair=1",
+		"udp=1&retry=1&stream=1",
+		"udp=1&retry=1&%72etry=1",
 	} {
 		code, env := h.runJSON("nodes", "add", profile+opts+"#Lab")
 		if code == 0 || env.Error == nil || env.Error.Code != "bad_link" || h.config() != before {
@@ -60,7 +64,8 @@ link = "continuity://test-device@192.0.2.10:443`+options+`"`)
 	for _, tc := range []struct{ opts, from, to string }{
 		{"?udp=1&stream=1", "datagram", "stream"},
 		{"?udp=1&repair=1", "stream", "repair"},
-		{"", "repair", "off"},
+		{"?udp=1&retry=1", "repair", "retry"},
+		{"", "retry", "off"},
 		{"?udp=1", "off", "datagram"},
 	} {
 		setProfile(tc.opts)

@@ -38,14 +38,18 @@ func simulatedTunnel(t *testing.T) *Tunnel {
 }
 
 func TestPacketUDPOptions(t *testing.T) {
-	for _, opts := range []string{"", "?udp=1", "?udp=1&repair=1", "?udp=1&stream=1"} {
+	for _, opts := range []string{"", "?udp=1", "?udp=1&repair=1", "?udp=1&stream=1", "?udp=1&retry=1"} {
 		n, err := node.ParseLink("continuity://test@127.0.0.1:443" + opts)
 		if err != nil {
 			t.Fatal(err)
 		}
 		plan := PacketPlan{Node: n}
 		cfg := plan.coreConfig(t.TempDir())
-		for key, want := range map[string]bool{"udp_repair": opts == "?udp=1&repair=1", "udp_stream": opts == "?udp=1&stream=1"} {
+		for key, want := range map[string]bool{
+			"udp_repair": opts == "?udp=1&repair=1",
+			"udp_stream": opts == "?udp=1&stream=1",
+			"udp_retry":  opts == "?udp=1&retry=1",
+		} {
 			got, present := cfg[key]
 			if present != want || present && got != true {
 				t.Errorf("opts %q gave %s=%v, present=%v", opts, key, got, present)
@@ -72,6 +76,7 @@ func TestManagedPacketDriver(t *testing.T) {
 		Extended         bool   `json:"extended_ports"`
 		UDPRepair        bool   `json:"udp_repair"`
 		UDPStream        bool   `json:"udp_stream"`
+		UDPRetry         bool   `json:"udp_retry"`
 		Certificate      string `json:"server_certificate"`
 	}
 	b, err := os.ReadFile(file)
@@ -104,6 +109,12 @@ func TestManagedPacketDriver(t *testing.T) {
 	}
 	if cfg.UDPStream {
 		opts += "&stream=1"
+	}
+	if os.Getenv("CONTINUITY_PACKET_RETRY") == "1" && !cfg.UDPRetry {
+		t.Fatal("fixture did not request UDP retry mode")
+	}
+	if cfg.UDPRetry {
+		opts += "&retry=1"
 	}
 	n, err := node.ParseLink("continuity://test@" + cfg.Remote + opts + "#local")
 	if err != nil {
@@ -154,7 +165,7 @@ func TestManagedPacketDriver(t *testing.T) {
 	case <-stop:
 		// Let the extended and opt-in modes report active UDP flows.
 		// The baseline still exercises abrupt exit with no final flush.
-		graceful := cfg.Extended || cfg.UDPRepair || cfg.UDPStream
+		graceful := cfg.Extended || cfg.UDPRepair || cfg.UDPStream || cfg.UDPRetry
 		child := process.(*packetProcess)
 		if graceful {
 			err = child.in.Close()
@@ -195,6 +206,13 @@ func TestManagedPacketDriver(t *testing.T) {
 		}
 		if cfg.UDPStream && os.Getenv("CONTINUITY_PACKET_H2") == "1" && before.UDP.StreamH2Flows != before.UDP.Established {
 			t.Fatal("expected all established UDP streams to use HTTP/2")
+		}
+		if cfg.UDPRetry {
+			if before.UDP.RetryFlows != before.UDP.Established || before.UDP.RetryExtraBytes == 0 {
+				t.Fatal("missing UDP retry negotiation or header overhead")
+			}
+		} else if before.UDP.RetryFlows != 0 {
+			t.Fatal("unexpected UDP retry negotiation")
 		}
 		// Also collect the replacement's reports separately so late reports
 		// from the first child cannot satisfy the reconnect assertion.

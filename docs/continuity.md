@@ -25,6 +25,12 @@ to request it with an updated core. A compatible gateway can send one
 extra parity datagram per six replies to recover one lost reply. If the
 gateway does not negotiate repair, UDP continues normally.
 
+For selective retries, use `?udp=1&retry=1` with a matching core and
+gateway. Each side can request a missing datagram once while later
+datagrams continue through. Repeats can arrive out of order or too late
+to be useful. The cache and repeat budget are bounded, and feedback can
+also be lost.
+
 For an experimental reliability comparison, use `?udp=1&stream=1` on a
 single profile. Each association carries framed UDP over an authenticated
 HTTP/3 stream or, if needed, a pinned HTTP/2 POST. The client makes at
@@ -34,8 +40,8 @@ connection fails without falling back to ordinary datagrams.
 
 Retransmission can delay later datagrams on that flow. UDP beyond the
 gateway remains best effort. Use matching core and gateway versions.
-You cannot combine `stream=1` with `repair=1`. Omit `stream` to keep
-the default datagram transport.
+Choose at most one of `repair=1`, `retry=1` or
+`stream=1`. Each requires `udp=1`. Use `udp=1` alone for ordinary datagrams.
 
 The host can still send traffic outside utun through other routes. This integration has no kill switch.
 
@@ -116,6 +122,14 @@ cases where repair recovered the reply.
 frames and the extra headers on protected replies. It excludes transport
 overhead and frames that never reached the decoder.
 
+For selective retries, `retryFlows` counts associations using this mode.
+`retrySent` counts repeated outbound datagrams. `retryRequested` counts
+individual missing replies requested, and `retryReceived` counts the first
+usable repeats of those replies. Reordering alone can trigger a request.
+`retryExtraBytes` counts outbound overhead before QUIC, including extra
+headers, control messages and repeated datagrams. Zero retry counters
+are omitted from JSON.
+
 ## Isolated integration test
 
 ```sh
@@ -123,6 +137,7 @@ COUNT=20 sh docs/test-packet-core.sh ../continuity
 CONTINUITY_PACKET_REPAIR=1 sh docs/test-packet-core.sh ../continuity
 CONTINUITY_PACKET_STREAM=1 sh docs/test-packet-core.sh ../continuity
 CONTINUITY_PACKET_STREAM=1 CONTINUITY_PACKET_H2=1 sh docs/test-packet-core.sh ../continuity
+CONTINUITY_PACKET_RETRY=1 sh docs/test-packet-core.sh ../continuity
 ```
 
 This uses the two local checkouts, synthetic addresses and loopback
@@ -132,6 +147,7 @@ unexpected child exit. It checks the diagnostic summary after core exit
 and reconnection, including UDP setup and reply counts on clean shutdown.
 The second command checks repair negotiation. The third checks ordered
 delivery and the fourth requires HTTP/2 on every established UDP flow.
+The fifth checks selective retry negotiation and outbound overhead.
 A dual-stack case keeps the IPv6 route present while the primary gateway
 stays silent. It checks actual TCP and UDP delivery through the IPv4
 backup. Route and DNS operations are simulated. The test does not install

@@ -47,6 +47,11 @@ type UDP struct {
 	RepairFlows         uint64 `json:"repairFlows"`
 	StreamFlows         uint64 `json:"streamFlows"`
 	StreamH2Flows       uint64 `json:"streamH2Flows"`
+	RetryFlows          uint64 `json:"retryFlows,omitempty"`
+	RetrySent           uint64 `json:"retrySent,omitempty"`
+	RetryRequested      uint64 `json:"retryRequested,omitempty"`
+	RetryReceived       uint64 `json:"retryReceived,omitempty"`
+	RetryExtraBytes     uint64 `json:"retryExtraBytes,omitempty"`
 	ParityReceived      uint64 `json:"parityReceived"`
 	RepairBytesReceived uint64 `json:"repairBytesReceived"`
 	Sent                uint64 `json:"sent"`
@@ -60,17 +65,39 @@ type UDP struct {
 
 // The core emits one object per finished flow. Require its discriminator
 // and duration so unrelated JSON on stderr does not become a report.
+// Match the core's field names exactly to avoid case folding on every key.
 type report struct {
-	OK, Established                                     *bool
-	UDP, UDPRepair, UDPStream, UDPStreamH2              bool
-	DurationMs                                          *uint64
-	Retries, SamePathRetries                            uint64
-	Stalls, FrameTimeouts, ReplayTimeouts, SlowSwitches uint64
-	MaxFrameReadMs, MaxLocalWriteMs                     uint64
-	MaxCreditQueueMs, MaxUploadQueueMs                  uint64
-	SetupMs, Resumes, Sent, Received                    uint64
-	LocalDrops, Recovered, UnpairedFragments            uint64
-	ParityReceived, RepairBytesReceived                 uint64
+	OK                  *bool   `json:"ok"`
+	Established         *bool   `json:"established"`
+	UDP                 bool    `json:"udp"`
+	UDPRepair           bool    `json:"udpRepair"`
+	UDPRetry            bool    `json:"udpRetry"`
+	UDPStream           bool    `json:"udpStream"`
+	UDPStreamH2         bool    `json:"udpStreamH2"`
+	DurationMs          *uint64 `json:"durationMs"`
+	Retries             uint64  `json:"retries"`
+	SamePathRetries     uint64  `json:"samePathRetries"`
+	Stalls              uint64  `json:"stalls"`
+	FrameTimeouts       uint64  `json:"frameTimeouts"`
+	ReplayTimeouts      uint64  `json:"replayTimeouts"`
+	SlowSwitches        uint64  `json:"slowSwitches"`
+	MaxFrameReadMs      uint64  `json:"maxFrameReadMs"`
+	MaxLocalWriteMs     uint64  `json:"maxLocalWriteMs"`
+	MaxCreditQueueMs    uint64  `json:"maxCreditQueueMs"`
+	MaxUploadQueueMs    uint64  `json:"maxUploadQueueMs"`
+	SetupMs             uint64  `json:"setupMs"`
+	Resumes             uint64  `json:"resumes"`
+	Sent                uint64  `json:"sent"`
+	Received            uint64  `json:"received"`
+	LocalDrops          uint64  `json:"localDrops"`
+	Recovered           uint64  `json:"recovered"`
+	UnpairedFragments   uint64  `json:"unpairedFragments"`
+	ParityReceived      uint64  `json:"parityReceived"`
+	RepairBytesReceived uint64  `json:"repairBytesReceived"`
+	RetrySent           uint64  `json:"retrySent"`
+	RetryRequested      uint64  `json:"retryRequested"`
+	RetryReceived       uint64  `json:"retryReceived"`
+	RetryExtraBytes     uint64  `json:"retryExtraBytes"`
 }
 
 const (
@@ -104,8 +131,9 @@ func New(ctx context.Context) *History {
 				return
 			case now := <-prune.C:
 				h.mu.Lock()
+				cutoff := now.Add(-window)
 				for i := range h.recent {
-					if !h.recent[i].at.After(now.Add(-window)) {
+					if !h.recent[i].at.After(cutoff) {
 						h.recent[i] = entry{}
 					}
 				}
@@ -119,12 +147,23 @@ func New(ctx context.Context) *History {
 	return h
 }
 
+type decodedReport struct {
+	report
+	LastPath json.RawMessage `json:"lastPath"`
+}
+
+var reportBuffers = sync.Pool{New: func() any { return new(decodedReport) }}
+
 func (h *History) record(line []byte, now time.Time) {
-	var r struct {
-		report
-		LastPath json.RawMessage
-	}
-	if json.Unmarshal(line, &r) != nil || r.DurationMs == nil ||
+	r := reportBuffers.Get().(*decodedReport)
+	defer func() {
+		// Never pool child input, optional fields or references into
+		// the history. Failed unmarshals can also fill part of r.
+		clear(r.LastPath)
+		*r = decodedReport{}
+		reportBuffers.Put(r)
+	}()
+	if json.Unmarshal(line, r) != nil || r.DurationMs == nil ||
 		(r.UDP && (r.Established == nil || r.OK != nil)) ||
 		(!r.UDP && (r.OK == nil || r.Established != nil)) {
 		return
@@ -150,10 +189,18 @@ func (h *History) snapshot(now time.Time) *Summary {
 	cutoff := now.Add(-window)
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	s := Summary{Incomplete: h.skipped.Load() > cutoff.UnixNano()}
-	for _, r := range h.recent {
+	var s *Summary
+	if h.skipped.Load() > cutoff.UnixNano() {
+		s = &Summary{Incomplete: true}
+	}
+	// Ranging by value copies the entire history on each status read.
+	for i := range h.recent {
+		r := &h.recent[i]
 		if !r.at.After(cutoff) {
 			continue
+		}
+		if s == nil {
+			s = &Summary{}
 		}
 		if s.FirstReport.IsZero() || r.at.Before(s.FirstReport) {
 			s.FirstReport = r.at
@@ -169,6 +216,13 @@ func (h *History) snapshot(now time.Time) *Summary {
 			}
 			if r.UDPRepair {
 				u.RepairFlows++
+			}
+			if r.UDPRetry {
+				u.RetryFlows++
+				u.RetrySent += r.RetrySent
+				u.RetryRequested += r.RetryRequested
+				u.RetryReceived += r.RetryReceived
+				u.RetryExtraBytes += r.RetryExtraBytes
 			}
 			if r.UDPStream {
 				u.StreamFlows++
@@ -212,10 +266,7 @@ func (h *History) snapshot(now time.Time) *Summary {
 			t.MaxDurationMs = max(t.MaxDurationMs, *r.DurationMs)
 		}
 	}
-	if s.LastReport.IsZero() && !s.Incomplete {
-		return nil
-	}
-	return &s
+	return s
 }
 
 // Writer returns an independent line buffer per process. The stderr copier

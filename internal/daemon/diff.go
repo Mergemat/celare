@@ -69,6 +69,8 @@ func continuityUDPMode(p node.PacketOptions) string {
 		return "off"
 	case p.UDPStream:
 		return "stream"
+	case p.UDPRetry:
+		return "retry"
 	case p.UDPRepair:
 		return "repair"
 	default:

@@ -39,6 +39,43 @@ func TestContinuityUDPRepair(t *testing.T) {
 	}
 }
 
+func TestContinuityUDPRetry(t *testing.T) {
+	const base = "continuity://laptop@192.0.2.1:443?"
+	n, err := ParseLink(base + "udp=1&retry=1&queue=1&ports=1#Retry")
+	if err != nil || n.Packet != (PacketOptions{UDP: true, UDPRetry: true, QueueStart: true, Extended: true}) {
+		t.Fatalf("missing UDP retry options: %v", err)
+	}
+	for _, opts := range []PacketOptions{
+		{UDPRetry: true},
+		{UDP: true, UDPRetry: true, UDPRepair: true},
+		{UDP: true, UDPRetry: true, UDPStream: true},
+	} {
+		n.Packet = opts
+		if n.ValidateContinuity() == nil {
+			t.Fatal("accepted incompatible saved profile", opts)
+		}
+	}
+	for _, bad := range []string{
+		"retry=1", "udp=1&retry", "udp=1&retry=0", "udp=1&retry=true",
+		"udp=1&retry=1&retry=1", "udp=1&%72etry=1&retry=1",
+		"udp=1&retry=1&stream=1", "udp=1&repair=1&retry=1",
+	} {
+		if _, err := ParseLink(base + bad); err == nil {
+			t.Errorf("accepted %s", bad)
+		}
+	}
+	for _, legacy := range []string{"", "udp=1", "udp=1&repair=1", "udp=1&stream=1"} {
+		n, err := ParseLink(base + legacy)
+		if err != nil || n.Packet.UDPRetry {
+			t.Fatalf("changed existing option %q: %v", legacy, err)
+		}
+		b, err := json.Marshal(n.Packet)
+		if err != nil || bytes.Contains(b, []byte("udpRetry")) {
+			t.Fatal("added a retry option to an existing profile", err)
+		}
+	}
+}
+
 func TestContinuityUDPStream(t *testing.T) {
 	const base = "continuity://laptop@192.0.2.1:443?"
 	n, err := ParseLink(base + "udp=1&stream=1&ports=1&queue=1#Stream")

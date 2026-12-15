@@ -159,6 +159,24 @@ func TestContinuityStatus(t *testing.T) {
 	}
 }
 
+func TestContinuityRetryStatus(t *testing.T) {
+	stats := &packetstats.Summary{UDP: packetstats.UDP{
+		Attempts: 3, Established: 3, RetryFlows: 2, RetrySent: 4, RetryRequested: 6, RetryReceived: 5, RetryExtraBytes: 900,
+	}}
+	h := newHarnessWithDaemon(t, "", &api.SystemInfo{Continuity: stats})
+	code, env := h.runJSON("status")
+	var status api.Tunnel
+	if code != 0 || json.Unmarshal(env.Data, &status) != nil || status.System == nil || !cmp.Equal(stats, status.System.Continuity) {
+		t.Fatal("missing retry counters in status JSON")
+	}
+	code, out, _ := h.run("status")
+	for _, want := range []string{"all profiles · last 10 min", "2 flows with retry", "4 repeats sent", "6 replies requested", "5 repeats received", "900 extra outbound bytes"} {
+		if code != 0 || !strings.Contains(out, want) {
+			t.Errorf("missing %q in %q", want, out)
+		}
+	}
+}
+
 func TestContinuityStatusOmitsZeroStreamH2Flows(t *testing.T) {
 	stats := &packetstats.Summary{UDP: packetstats.UDP{Attempts: 2, Established: 2, StreamFlows: 2}}
 	h := newHarnessWithDaemon(t, "", &api.SystemInfo{Continuity: stats})
@@ -170,7 +188,7 @@ func TestContinuityStatusOmitsZeroStreamH2Flows(t *testing.T) {
 func TestContinuityStatusOmitsZeroStreamFlows(t *testing.T) {
 	stats := &packetstats.Summary{UDP: packetstats.UDP{Attempts: 1, Established: 1}}
 	h := newHarnessWithDaemon(t, "", &api.SystemInfo{Continuity: stats})
-	if code, out, _ := h.run("status"); code != 0 || !strings.Contains(out, "1/1 established") || strings.Contains(out, "stream flows") {
+	if code, out, _ := h.run("status"); code != 0 || !strings.Contains(out, "1/1 established") || strings.Contains(out, "stream flows") || strings.Contains(out, "flows with retry") {
 		t.Fatalf("unexpected UDP status %q", out)
 	}
 }

@@ -175,6 +175,9 @@ func (p PacketPlan) coreConfig(configDir string) map[string]any {
 	if p.Node.Packet.UDPStream {
 		cfg["udp_stream"] = true
 	}
+	if p.Node.Packet.UDPRetry {
+		cfg["udp_retry"] = true
+	}
 	return cfg
 }
 

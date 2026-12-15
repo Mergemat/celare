@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -83,6 +84,43 @@ func TestUDPStreamReports(t *testing.T) {
 	}
 }
 
+func TestUDPRetryReports(t *testing.T) {
+	var h History
+	now := time.Now()
+	h.record([]byte(udpLine), now)
+	b, err := json.Marshal(h.snapshot(now).UDP)
+	if err != nil || bytes.Contains(b, []byte("retry")) {
+		t.Fatal("legacy reports must omit retry counters", err)
+	}
+	for _, line := range []string{
+		`{"udp":true,"established":true,"durationMs":3,"udpRetry":true,"retrySent":1,"retryRequested":4,"retryReceived":2,"retryExtraBytes":500,"token":"private"}`,
+		`{"udp":true,"established":true,"durationMs":8,"udpRetry":true,"retrySent":2,"retryRequested":3,"retryReceived":3,"retryExtraBytes":600}`,
+		`{"udp":true,"established":true,"durationMs":4,"udpRetry":false,"retrySent":100}`,
+		`{"ok":true,"durationMs":1,"udpRetry":true,"retryRequested":100}`,
+		`{"udp":true,"established":true,"durationMs":9,"udpRetry":"private"}`,
+		`{"udp":true,"established":true,"durationMs":3,"udpRetry":true,"retryReceived":"private"}`,
+		`{"udp":true,"established":true,"durationMs":2,"udpRetry":true,"retryExtraBytes":-1}`,
+	} {
+		h.record([]byte(line), now)
+	}
+	s := h.snapshot(now)
+	if s.UDP.Attempts != 4 || s.TCP.Flows != 1 || s.UDP.RepairFlows != 1 || s.UDP.Recovered != 1 {
+		t.Fatalf("unexpected flow counts: %+v", s)
+	}
+	b, err = json.Marshal(s)
+	if err != nil || bytes.Contains(b, []byte("udpRetry")) || bytes.Contains(b, []byte("private")) {
+		t.Fatal("unexpected retry summary fields", err)
+	}
+	for _, field := range []string{`"retryFlows":2`, `"retrySent":3`, `"retryRequested":7`, `"retryReceived":5`, `"retryExtraBytes":1100`} {
+		if !bytes.Contains(b, []byte(field)) {
+			t.Errorf("missing %s", field)
+		}
+	}
+	if h.snapshot(now.Add(window)) != nil {
+		t.Fatal("expired retry reports still visible")
+	}
+}
+
 func TestUploadQueueWait(t *testing.T) {
 	var h History
 	now := time.Now()
@@ -107,6 +145,28 @@ func TestUploadQueueWait(t *testing.T) {
 	b, err = json.Marshal(s)
 	if err != nil || !bytes.Contains(b, []byte(`"maxUploadQueueMs":31`)) || bytes.Contains(b, []byte("private")) || bytes.Contains(b, []byte("uploadBudget")) {
 		t.Fatal("unexpected upload summary fields", err)
+	}
+}
+
+func TestReportIsolation(t *testing.T) {
+	var h History
+	var wg sync.WaitGroup
+	now := time.Now()
+	for range 32 {
+		wg.Go(func() {
+			h.record([]byte(`{"ok":true,"durationMs":10,"retries":2,"lastPath":"h3"}`), now)
+			h.record([]byte(`{"ok":false,"durationMs":99,"lastPath":"h2","stalls":"private"}`), now)
+			h.record([]byte(`{"ok":false,"durationMs":1}`), now)
+			h.record([]byte(`{"udp":true,"established":true,"durationMs":3}`), now)
+			h.snapshot(now)
+		})
+	}
+	wg.Wait()
+	s := h.snapshot(now)
+	wantTCP := TCP{Flows: 64, Failed: 32, LastH3: 32, Retries: 64, MaxDurationMs: 10}
+	wantUDP := UDP{Attempts: 32, Established: 32, MaxDurationMs: 3}
+	if s == nil || s.TCP != wantTCP || s.UDP != wantUDP {
+		t.Fatalf("sparse or malformed reports affected other flows: %+v", s)
 	}
 }
 

@@ -76,6 +76,10 @@ func printTunnel(w io.Writer, t api.Tunnel) {
 			fmt.Fprintln(w)
 			fmt.Fprintf(w, "      · %d flows with repair · %d parity frames · %d repair bytes · %d recovered · %d unpaired fragments\n",
 				udp.RepairFlows, udp.ParityReceived, udp.RepairBytesReceived, udp.Recovered, udp.UnpairedFragments)
+			if udp.RetryFlows > 0 {
+				fmt.Fprintf(w, "      · %d flows with retry · %d repeats sent · %d replies requested · %d repeats received · %d extra outbound bytes\n",
+					udp.RetryFlows, udp.RetrySent, udp.RetryRequested, udp.RetryReceived, udp.RetryExtraBytes)
+			}
 		}
 	}
 	if p := t.Pending; p != nil {

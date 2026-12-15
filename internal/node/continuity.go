@@ -17,6 +17,7 @@ type PacketOptions struct {
 	UDP        bool   `json:"udp,omitempty"`
 	UDPRepair  bool   `json:"udpRepair,omitempty"`
 	UDPStream  bool   `json:"udpStream,omitempty"`
+	UDPRetry   bool   `json:"udpRetry,omitempty"`
 	QueueStart bool   `json:"queueStart,omitempty"`
 }
 
@@ -36,7 +37,7 @@ func continuityLink(u *url.URL, port int) (Node, error) {
 		}
 		switch key {
 		case "alt":
-		case "udp", "repair", "stream", "queue", "ports":
+		case "udp", "repair", "stream", "retry", "queue", "ports":
 			if values[0] != "1" {
 				return Node{}, errors.New("continuity switches require 1")
 			}
@@ -48,6 +49,7 @@ func continuityLink(u *url.URL, port int) (Node, error) {
 		Packet: PacketOptions{
 			Alternate: q.Get("alt"), UDP: q.Get("udp") == "1",
 			UDPRepair: q.Get("repair") == "1", UDPStream: q.Get("stream") == "1",
+			UDPRetry:   q.Get("retry") == "1",
 			QueueStart: q.Get("queue") == "1", Extended: q.Get("ports") == "1",
 		}}
 	if err := n.ValidateContinuity(); err != nil {
@@ -68,6 +70,12 @@ func (n Node) ValidateContinuity() error {
 	}
 	if n.Packet.UDPStream && !n.Packet.UDP {
 		return errors.New("continuity stream requires udp=1")
+	}
+	if n.Packet.UDPRetry && !n.Packet.UDP {
+		return errors.New("continuity retry requires udp=1")
+	}
+	if n.Packet.UDPRetry && (n.Packet.UDPRepair || n.Packet.UDPStream) {
+		return errors.New("continuity retry cannot be combined with repair or stream")
 	}
 	if n.Packet.UDPRepair && n.Packet.UDPStream {
 		return errors.New("continuity repair and stream cannot be combined")
