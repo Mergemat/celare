@@ -21,6 +21,7 @@ import (
 	"github.com/Mergemat/celare/internal/daemon"
 	"github.com/Mergemat/celare/internal/engine"
 	"github.com/Mergemat/celare/internal/node"
+	"github.com/Mergemat/celare/internal/packetstats"
 	"github.com/Mergemat/celare/internal/probe"
 	"github.com/Mergemat/celare/internal/system"
 	"github.com/spf13/cobra"
@@ -435,7 +436,7 @@ func (systemProbe) Probe(ctx context.Context, url string) error {
 func diagnose(t *system.Tunnel) func(context.Context, *daemon.Spec) string {
 	return func(ctx context.Context, spec *daemon.Spec) string {
 		if spec.Node.Protocol == node.Continuity {
-			return "check the continuity-core installation, identity, gateway permissions and DNS in the daemon log"
+			return "check the continuity-core installation, identity, gateway permissions and DNS. Run `celare status` for recent flow counts"
 		}
 		n, up, err := t.ResolveUpstream(spec.Node, "")
 		if err != nil {
@@ -465,8 +466,11 @@ func runDaemon(ctx context.Context, configDir string, owner int, socket string) 
 			engines.Close()
 		}
 	}()
+	statsCtx, stopStats := context.WithCancel(ctx)
+	defer stopStats()
+	stats := packetstats.New(statsCtx)
 	tunnel := &system.Tunnel{
-		StartPacket: system.PacketLauncher(configDir, owner),
+		StartPacket: system.PacketLauncher(configDir, owner, stats),
 		StartEngine: func(cfg []byte) (system.Engine, error) {
 			if engines == nil {
 				engines = engine.NewPool(engine.Command{Argv: []string{self, "service", "xray"}})
@@ -499,7 +503,7 @@ func runDaemon(ctx context.Context, configDir string, owner int, socket string) 
 		ConfigDir: configDir,
 		StatePath: filepath.Join(supportDir, "state.json"),
 		System: func() *api.SystemInfo {
-			return &api.SystemInfo{Interface: tunnel.Interface(), Tun: tunnel.TunName()}
+			return &api.SystemInfo{Interface: tunnel.Interface(), Tun: tunnel.TunName(), Continuity: stats.Snapshot()}
 		},
 	}
 	if err := srv.Resume(ctx); err != nil {

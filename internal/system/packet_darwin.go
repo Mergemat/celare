@@ -23,6 +23,7 @@ import (
 	"github.com/Mergemat/celare/internal/daemon"
 	"github.com/Mergemat/celare/internal/netconf"
 	"github.com/Mergemat/celare/internal/node"
+	"github.com/Mergemat/celare/internal/packetstats"
 	"golang.org/x/sys/unix"
 )
 
@@ -65,7 +66,7 @@ func packetPlan(s daemon.Spec, n node.Node, sess *session) (PacketPlan, error) {
 
 // A fixed executable runs as the service's owning user, with no inherited
 // credentials or environment from launchd. Only it opens the user's keys.
-func PacketLauncher(configDir string, owner int) func(PacketPlan) (PacketEngine, error) {
+func PacketLauncher(configDir string, owner int, stats *packetstats.History) func(PacketPlan) (PacketEngine, error) {
 	return func(plan PacketPlan) (PacketEngine, error) {
 		if owner <= 0 || !filepath.IsAbs(configDir) {
 			return nil, errors.New("continuity requires a non-root owner and absolute configuration directory")
@@ -102,7 +103,7 @@ func PacketLauncher(configDir string, owner int) func(PacketPlan) (PacketEngine,
 			return nil, err
 		}
 		cred := &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid)}
-		return startPacket(plan, dev, corePath, configDir, cred)
+		return startPacket(plan, dev, corePath, configDir, cred, stats.Writer())
 	}
 }
 
@@ -176,7 +177,7 @@ func (p PacketPlan) coreConfig(configDir string) map[string]any {
 
 // startPacket takes ownership of dev including on errors. Production callers
 // supply the fixed installation path and a non-root credential.
-func startPacket(p PacketPlan, dev *os.File, binary, configDir string, cred *syscall.Credential) (PacketEngine, error) {
+func startPacket(p PacketPlan, dev *os.File, binary, configDir string, cred *syscall.Credential, diagnostics io.Writer) (PacketEngine, error) {
 	defer dev.Close()
 	if err := p.Node.ValidateContinuity(); err != nil {
 		return nil, err
@@ -187,7 +188,10 @@ func startPacket(p PacketPlan, dev *os.File, binary, configDir string, cred *sys
 	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: cred}
 	cmd.Env = []string{"PATH=/usr/bin:/bin"}
 	cmd.ExtraFiles = []*os.File{dev}
-	cmd.Stderr = os.Stderr
+	// Discard stderr for isolated probes. Never forward arbitrary child
+	// output to the daemon log or wait forever on inherited stderr.
+	cmd.Stderr = diagnostics
+	cmd.WaitDelay = 500 * time.Millisecond
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err

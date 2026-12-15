@@ -15,6 +15,7 @@ import (
 	"github.com/Mergemat/celare/internal/api"
 	"github.com/Mergemat/celare/internal/cli"
 	"github.com/Mergemat/celare/internal/daemon"
+	"github.com/Mergemat/celare/internal/packetstats"
 	"github.com/google/go-cmp/cmp"
 	"github.com/xtls/xray-core/common/geodata"
 	"google.golang.org/protobuf/proto"
@@ -62,11 +63,11 @@ type harness struct {
 // API with a fake tunnel.
 func newHarness(t *testing.T) *harness {
 	t.Helper()
-	return newHarnessWithDaemon(t, "")
+	return newHarnessWithDaemon(t, "", nil)
 }
 
 // newHarnessWithDaemon runs a daemon that reports daemonVersion.
-func newHarnessWithDaemon(t *testing.T, daemonVersion string) *harness {
+func newHarnessWithDaemon(t *testing.T, daemonVersion string, info *api.SystemInfo) *harness {
 	t.Helper()
 	dir := t.TempDir()
 	write(t, filepath.Join(dir, "config.toml"), baseConfig)
@@ -78,6 +79,7 @@ func newHarnessWithDaemon(t *testing.T, daemonVersion string) *harness {
 	f.Close()
 	h := &harness{t: t, dir: dir, sock: f.Name(), tun: &fakeTunnel{}}
 	srv := &api.Server{Version: daemonVersion, Daemon: daemon.New(h.tun, realClock{}, okProbe{}), ConfigDir: dir, StatePath: filepath.Join(dir, "state.json")}
+	srv.System = func() *api.SystemInfo { return info }
 	stop, err := srv.Listen(h.sock, os.Getuid())
 	if err != nil {
 		t.Fatal(err)
@@ -130,8 +132,43 @@ func (h *harness) config() string {
 	return string(b)
 }
 
+func TestContinuityStatus(t *testing.T) {
+	stats := &packetstats.Summary{
+		Incomplete: true,
+		LastReport: time.Now(),
+		TCP:        packetstats.TCP{Flows: 3, LastH2: 1, LastH3: 2, Retries: 4, SamePathRetries: 3, FrameTimeouts: 2, MaxUploadQueueMs: 31},
+		UDP:        packetstats.UDP{Attempts: 4, Established: 3, RepairFlows: 2, ParityReceived: 8, RepairBytesReceived: 9012, Recovered: 7, UnpairedFragments: 5},
+	}
+	h := newHarnessWithDaemon(t, "", &api.SystemInfo{Continuity: stats})
+	code, env := h.runJSON("status")
+	var status api.Tunnel
+	if code != 0 || !env.OK || json.Unmarshal(env.Data, &status) != nil || status.System == nil {
+		t.Fatalf("status failed: %+v", env)
+	}
+	if diff := cmp.Diff(stats, status.System.Continuity); diff != "" {
+		t.Error(diff)
+	}
+	code, out, _ := h.run("status")
+	for _, want := range []string{
+		"down ·", "partial sample", "1 H2 / 2 H3", "4 retries (3 same path)", "2 frame timeouts", "max upload budget wait 31 ms",
+		"3/4 established", "8 parity frames", "9012 repair bytes", "7 recovered", "5 unpaired fragments",
+	} {
+		if code != 0 || !strings.Contains(out, want) {
+			t.Errorf("missing %q in %q", want, out)
+		}
+	}
+}
+
+func TestContinuityStatusOmitsZeroUploadWait(t *testing.T) {
+	stats := &packetstats.Summary{TCP: packetstats.TCP{Flows: 1, MaxCreditQueueMs: 50}}
+	h := newHarnessWithDaemon(t, "", &api.SystemInfo{Continuity: stats})
+	if code, out, _ := h.run("status"); code != 0 || strings.Contains(out, "upload budget wait") {
+		t.Fatalf("unexpected upload wait in %q", out)
+	}
+}
+
 func TestOlderDaemonWarnsAndLeadsWithServiceInstall(t *testing.T) {
-	h := newHarnessWithDaemon(t, "0.0.1")
+	h := newHarnessWithDaemon(t, "0.0.1", nil)
 	_, env := h.runJSON("status")
 	if len(env.Warnings) != 1 || !strings.Contains(env.Warnings[0], "0.0.1") {
 		t.Errorf("warnings = %q, want one naming the daemon's 0.0.1", env.Warnings)

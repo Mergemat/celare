@@ -1,6 +1,7 @@
 package system
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,6 +19,7 @@ import (
 	"github.com/Mergemat/celare/internal/daemon"
 	"github.com/Mergemat/celare/internal/netconf"
 	"github.com/Mergemat/celare/internal/node"
+	"github.com/Mergemat/celare/internal/packetstats"
 )
 
 func simulatedTunnel(t *testing.T) *Tunnel {
@@ -118,12 +120,16 @@ func TestManagedPacketDriver(t *testing.T) {
 	}
 	lost := make(chan struct{})
 	tunnel.OnEngineExit = func() { close(lost) }
+	stats := packetstats.New(t.Context())
 	var process PacketEngine
 	tunnel.StartPacket = func(plan PacketPlan) (PacketEngine, error) {
 		if plan.Node.Address != host || plan.Node.Packet.Alternate != cfg.Alternate {
 			return nil, errors.New("packet fixture did not preserve configured gateway order")
 		}
-		process, err = startPacket(plan, dev, os.Getenv("CELARE_PACKET_BINARY"), dir, nil)
+		// Only this isolated test tees the core's own output back to the
+		// companion fixture for its existing transport assertions.
+		diagnostics := io.MultiWriter(stats.Writer(), os.Stderr)
+		process, err = startPacket(plan, dev, os.Getenv("CELARE_PACKET_BINARY"), dir, nil, diagnostics)
 		return process, err
 	}
 	if err = tunnel.Start(daemon.Spec{Node: n, Default: config.Proxy}); err != nil {
@@ -136,11 +142,16 @@ func TestManagedPacketDriver(t *testing.T) {
 	}()
 	select {
 	case <-stop:
-		// The main two transfers have completed. Exercise the isolated probe
-		// as well while the authenticated gateway is still running.
-		verifyPacketProbe(t, n, dir)
-		// Simulate an unexpected exit after the app transfers are complete.
-		if err := process.(*packetProcess).cmd.Process.Kill(); err != nil {
+		// Let the extended and repair cases report active UDP flows.
+		// The baseline still exercises abrupt exit with no final flush.
+		graceful := cfg.Extended || cfg.UDPRepair
+		child := process.(*packetProcess)
+		if graceful {
+			err = child.in.Close()
+		} else {
+			err = child.cmd.Process.Kill()
+		}
+		if err != nil {
 			t.Fatal(err)
 		}
 		select {
@@ -151,10 +162,64 @@ func TestManagedPacketDriver(t *testing.T) {
 		if !tunnel.EngineExited() {
 			t.Fatal("failed engine still marked healthy")
 		}
+		// Each IPv4/IPv6 pair exercises one TCP and two UDP flows per
+		// address. Extended ports add a second pair.
+		tcpFlows := uint64(2)
+		if cfg.Extended {
+			tcpFlows += 2
+		}
+		var udpFlows uint64
+		if graceful {
+			udpFlows = 2 * tcpFlows
+		}
+		before := waitPacketReports(t, stats, tcpFlows, udpFlows)
+		if before.TCP.LastH2+before.TCP.LastH3 == 0 {
+			t.Fatal("missing TCP transport counts")
+		}
+		if graceful && ((before.UDP.RepairFlows > 0) != cfg.UDPRepair ||
+			(before.UDP.RepairBytesReceived > 0) != cfg.UDPRepair) {
+			t.Fatal("unexpected repair negotiation or overhead")
+		}
+		// Also collect the replacement's reports separately so late reports
+		// from the first child cannot satisfy the reconnect assertion.
+		replacement := packetstats.New(t.Context())
+		verifyPacketProbe(t, n, dir, io.MultiWriter(stats.Writer(), replacement.Writer()))
+		second := waitPacketReports(t, replacement, tcpFlows, 0)
+		after := waitPacketReports(t, stats, before.TCP.Flows+second.TCP.Flows, udpFlows)
+		if !after.FirstReport.Equal(before.FirstReport) || !after.LastReport.After(before.LastReport) ||
+			after.UDP.Received < before.UDP.Received {
+			t.Fatal("lost flow reports across core replacement")
+		}
+		b, err := json.Marshal(after)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, secret := range []string{host, cfg.Identity, cfg.Certificate, dir, "device.key", "1.1.1.1", "2606:4700:4700::1111", "probe", "absent.test"} {
+			if bytes.Contains(b, []byte(secret)) {
+				t.Fatal("diagnostics disclosed private fixture data")
+			}
+		}
 	case <-process.Done():
 		t.Fatal("child exited before shutdown")
 	case <-time.After(18 * time.Second):
 		t.Fatal("fixture did not finish")
+	}
+}
+
+// Decoding runs independently of the child exit watcher.
+func waitPacketReports(t *testing.T, h *packetstats.History, tcpFlows, udpFlows uint64) *packetstats.Summary {
+	t.Helper()
+	deadline := time.Now().Add(time.Second)
+	for {
+		s := h.Snapshot()
+		if s != nil && !s.Incomplete && s.TCP.Flows >= tcpFlows &&
+			s.UDP.Established >= udpFlows && s.UDP.Sent >= udpFlows && s.UDP.Received >= udpFlows {
+			return s
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("expected at least %d TCP and %d UDP flow reports, got %+v", tcpFlows, udpFlows, s)
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
 
@@ -206,10 +271,10 @@ func TestPacketRollback(t *testing.T) {
 	}
 }
 
-func verifyPacketProbe(t *testing.T, n node.Node, dir string) {
+func verifyPacketProbe(t *testing.T, n node.Node, dir string, diagnostics io.Writer) {
 	t.Helper()
-	plan := PacketPlan{Node: n, Interface: "lo0", DNS: "1.1.1.1"}
-	p, err := openPacketProbe(plan, dir, os.Getenv("CELARE_PACKET_BINARY"))
+	plan := PacketPlan{Node: n, Interface: "lo0", DNS: "1.1.1.1", Tun: "mock"}
+	p, err := openPacketProbe(plan, dir, os.Getenv("CELARE_PACKET_BINARY"), diagnostics)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -268,5 +333,51 @@ func verifyPacketProbe(t *testing.T, n node.Node, dir string) {
 	case <-p.core.Done():
 	default:
 		t.Fatal("probe core orphaned")
+	}
+}
+
+func TestManagedPacketDiagnostics(t *testing.T) {
+	// The background reader inherits stderr until we close the mock device.
+	// A child exit must still reach the watcher during that interval.
+	dir := t.TempDir()
+	script := filepath.Join(dir, "fake-core")
+	const contents = `#!/bin/sh
+read -r config
+echo 'private diagnostic' >&2
+echo '{"udp":true,"established":true,"durationMs":42,"recovered":3}' >&2
+echo continuity-ready-v1
+read -r command
+/bin/cat <&3 >/dev/null &
+exit 0
+`
+	if err := os.WriteFile(script, []byte(contents), 0700); err != nil {
+		t.Fatal(err)
+	}
+	n, err := node.ParseLink("continuity://test@127.0.0.1:443?udp=1&repair=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dev, release, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release.Close()
+	h := packetstats.New(t.Context())
+	p, err := startPacket(PacketPlan{Node: n, Tun: "mock"}, dev, script, dir, nil, h.Writer())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	if _, err := io.WriteString(p.(*packetProcess).in, "exit\n"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-p.Done():
+	case <-time.After(3 * time.Second):
+		release.Close()
+		t.Fatal("inherited stderr blocked process shutdown")
+	}
+	if s := h.Snapshot(); s == nil || s.UDP.Recovered != 3 || s.UDP.Attempts != 1 {
+		t.Fatal("missing managed statistics")
 	}
 }

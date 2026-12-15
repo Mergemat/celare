@@ -44,6 +44,33 @@ func printTunnel(w io.Writer, t api.Tunnel) {
 	} else {
 		fmt.Fprintf(w, "down · since %s\n", since)
 	}
+	if t.System != nil && t.System.Continuity != nil {
+		s := t.System.Continuity
+		fmt.Fprint(w, "Continuity · last 10 min")
+		if !s.LastReport.IsZero() {
+			fmt.Fprintf(w, " · last report %s", s.LastReport.Local().Format(time.TimeOnly))
+		}
+		if s.Incomplete {
+			fmt.Fprint(w, " · partial sample")
+		}
+		fmt.Fprintln(w)
+		if tcp := s.TCP; tcp.Flows > 0 {
+			fmt.Fprintf(w, "  TCP · %d flows · %d failed · last path %d H2 / %d H3 · %d retries (%d same path)\n",
+				tcp.Flows, tcp.Failed, tcp.LastH2, tcp.LastH3, tcp.Retries, tcp.SamePathRetries)
+			fmt.Fprintf(w, "      · %d stalls · %d frame timeouts · %d replay timeouts · max frame read %d ms",
+				tcp.Stalls, tcp.FrameTimeouts, tcp.ReplayTimeouts, tcp.MaxFrameReadMs)
+			if tcp.MaxUploadQueueMs > 0 {
+				fmt.Fprintf(w, " · max upload budget wait %d ms", tcp.MaxUploadQueueMs)
+			}
+			fmt.Fprintln(w)
+		}
+		if udp := s.UDP; udp.Attempts > 0 {
+			fmt.Fprintf(w, "  UDP · %d/%d established · %d stalls · %d resumes · %d sent · %d received · %d local drops\n",
+				udp.Established, udp.Attempts, udp.Stalls, udp.Resumes, udp.Sent, udp.Received, udp.LocalDrops)
+			fmt.Fprintf(w, "      · %d flows with repair · %d parity frames · %d repair bytes · %d recovered · %d unpaired fragments\n",
+				udp.RepairFlows, udp.ParityReceived, udp.RepairBytesReceived, udp.Recovered, udp.UnpairedFragments)
+		}
+	}
 	if p := t.Pending; p != nil {
 		fmt.Fprintf(w, "pending %s: %s; reverts to %s at %s unless confirmed\n",
 			p.ID, p.Action, endpointName(p.From), p.Deadline.Local().Format("15:04:05"))

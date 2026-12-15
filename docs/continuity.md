@@ -74,16 +74,46 @@ routes. It also uses the existing traffic verification and rollback
 mechanisms. The grant alone does not establish end-to-end reachability.
 Keep a separate recovery path during live validation.
 
+## After a slowdown or reconnect
+
+Run `celare status` to see recent Continuity flow reports, even while
+disconnected. `celare status --json` adds `data.system.continuity` when
+reports are available. It includes the first and last report times,
+maximum flow lifetimes, TCP read, write and queue waits, and UDP setup
+times in milliseconds. A long flow lifetime alone says little about
+latency. Active flows and flows interrupted before reporting may be absent.
+
+The service combines up to 256 reports from the last ten minutes across
+all Continuity profiles and reconnects. Restarting the service clears the
+history. Only counters, flags and timestamps are retained in memory.
+The service discards raw core stderr. A partial sample (`incomplete`)
+means the history filled, a line was oversized or the decoder queue filled.
+
+TCP `retries` includes retries on the same path (`samePathRetries`).
+The `lastH2` and `lastH3` counts group flows by their last reported
+HTTP transport. Missing or unrecognized paths contribute to neither count.
+
+UDP attempts count flow setups. Sent and received count independent
+directions, so their difference cannot measure packet loss. Recovered
+counts reconstructed replies. Unpaired fragments count received halves
+that never formed a pair, including cases where repair recovered the reply.
+`parityReceived` counts parity frames. `repairBytesReceived` includes those
+frames and the extra headers on protected replies. It excludes transport
+overhead and frames that never reached the decoder.
+
 ## Isolated integration test
 
 ```sh
 COUNT=20 sh docs/test-packet-core.sh ../continuity
+CONTINUITY_PACKET_REPAIR=1 sh docs/test-packet-core.sh ../continuity
 ```
 
 This uses the two local checkouts, synthetic addresses and loopback
 fixtures. It exercises the launcher, readiness checks, TCP recovery,
 default and extended ports, concurrent UDP flows, probe shutdown and
-unexpected child exit. A dual-stack case keeps the IPv6 route present
+unexpected child exit. It checks the diagnostic summary after core exit
+and reconnection, including UDP setup and reply counts on clean shutdown.
+The second command also checks repair negotiation. A dual-stack case keeps the IPv6 route present
 while the primary gateway stays silent. It checks actual TCP and UDP
 delivery through the IPv4 backup. Route and DNS operations are simulated.
 The test does not install binaries or

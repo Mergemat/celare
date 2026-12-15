@@ -52,9 +52,9 @@ func OpenPacketProbe(spec daemon.Spec, iface, dir string) (*PacketProbe, error) 
 	if err != nil {
 		return nil, err
 	}
-	return openPacketProbe(plan, dir, corePath)
+	return openPacketProbe(plan, dir, corePath, nil)
 }
-func openPacketProbe(plan PacketPlan, dir, binary string) (*PacketProbe, error) {
+func openPacketProbe(plan PacketPlan, dir, binary string, diagnostics io.Writer) (*PacketProbe, error) {
 	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_DGRAM, 0)
 	if err != nil {
 		return nil, err
@@ -69,7 +69,7 @@ func openPacketProbe(plan PacketPlan, dir, binary string) (*PacketProbe, error) 
 	}
 	child := os.NewFile(uintptr(fds[0]), "packet-child")
 	wire := os.NewFile(uintptr(fds[1]), "packet-host")
-	core, err := startPacket(plan, child, binary, dir, nil)
+	core, err := startPacket(plan, child, binary, dir, nil, diagnostics)
 	if err != nil {
 		wire.Close()
 		return nil, err
