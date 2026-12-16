@@ -334,6 +334,8 @@ func verifyPacketProbe(t *testing.T, n node.Node, dir string, diagnostics io.Wri
 		t.Fatal(err)
 	}
 	defer p.Close()
+	// Keep independent deadlines so one slow loopback flow cannot
+	// consume the next flow's allowance or mask a failed DNS check.
 	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
 	defer cancel()
 	hosts := []string{"1.1.1.1:443", "[2606:4700:4700::1111]:443"}
@@ -346,10 +348,16 @@ func verifyPacketProbe(t *testing.T, n node.Node, dir string, diagnostics io.Wri
 			t.Fatalf("probe accepted %s", host)
 		}
 	}
+	if ctx.Err() != nil {
+		t.Fatal("port validation exceeded its deadline")
+	}
+	cancel()
 	for _, host := range hosts {
-		c, err := p.DialContext(ctx, "tcp", host)
+		dial, done := context.WithTimeout(t.Context(), 2*time.Second)
+		c, err := p.DialContext(dial, "tcp", host)
+		done()
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("probe dial %s: %v", host, err)
 		}
 		c.SetDeadline(time.Now().Add(2 * time.Second))
 		if _, err = io.WriteString(c, "probe"); err != nil {
@@ -363,13 +371,18 @@ func verifyPacketProbe(t *testing.T, n node.Node, dir string, diagnostics io.Wri
 	}
 	// The fixture only echoes bytes and cannot authenticate as a DoH server.
 	// The host must not send the request through a default resolver instead.
-	if c, err := p.DialContext(ctx, "tcp", "absent.test:443"); err == nil {
+	dns, stop := context.WithTimeout(t.Context(), 4*time.Second)
+	defer stop()
+	c, err := p.DialContext(dns, "tcp", "absent.test:443")
+	if err == nil {
 		c.Close()
 		t.Fatal("accepted invalid DNS transport")
 	}
-	if ctx.Err() != nil {
-		t.Fatal("failed DNS lookup hung")
+	var failed *net.DNSError
+	if dns.Err() != nil || !errors.As(err, &failed) || failed.Timeout() {
+		t.Fatalf("expected a prompt DNS refusal from the echo fixture, got %v (deadline: %v)", err, dns.Err())
 	}
+	stop()
 	// A clean EOF on the control pipe must end the child without SIGKILL.
 	child := p.core.(*packetProcess)
 	if err := child.in.Close(); err != nil {
