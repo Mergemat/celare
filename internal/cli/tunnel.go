@@ -123,6 +123,9 @@ func printTunnel(w io.Writer, t api.Tunnel) {
 				fmt.Fprintf(w, " · max upload budget wait %d ms", tcp.MaxUploadQueueMs)
 			}
 			fmt.Fprintln(w)
+			if tcp.SpeedChecks > 0 {
+				fmt.Fprintf(w, "      · faster transport used in %d/%d download checks\n", tcp.SpeedWins, tcp.SpeedChecks)
+			}
 		}
 		if udp := s.UDP; udp.Attempts > 0 {
 			fmt.Fprintf(w, "  UDP · %d/%d established · %d stalls · %d resumes · %d sent · %d received · %d local drops",

@@ -32,6 +32,8 @@ type TCP struct {
 	FrameTimeouts    uint64 `json:"frameTimeouts"`
 	ReplayTimeouts   uint64 `json:"replayTimeouts"`
 	SlowSwitches     uint64 `json:"slowSwitches"`
+	SpeedChecks      uint64 `json:"speedChecks,omitempty"`
+	SpeedWins        uint64 `json:"speedWins,omitempty"`
 	MaxFrameReadMs   uint64 `json:"maxFrameReadMs"`
 	MaxLocalWriteMs  uint64 `json:"maxLocalWriteMs"`
 	MaxCreditQueueMs uint64 `json:"maxCreditQueueMs"`
@@ -89,6 +91,8 @@ type report struct {
 	FrameTimeouts       uint64  `json:"frameTimeouts"`
 	ReplayTimeouts      uint64  `json:"replayTimeouts"`
 	SlowSwitches        uint64  `json:"slowSwitches"`
+	SpeedChecks         uint64  `json:"speedChecks"`
+	SpeedWins           uint64  `json:"speedWins"`
 	MaxFrameReadMs      uint64  `json:"maxFrameReadMs"`
 	MaxLocalWriteMs     uint64  `json:"maxLocalWriteMs"`
 	MaxCreditQueueMs    uint64  `json:"maxCreditQueueMs"`
@@ -284,6 +288,12 @@ func (h *History) snapshot(now time.Time) *Summary {
 			t.FrameTimeouts += r.FrameTimeouts
 			t.ReplayTimeouts += r.ReplayTimeouts
 			t.SlowSwitches += r.SlowSwitches
+			// The core makes at most one comparison per download.
+			// Count its decision even if the flow failed later.
+			if r.SpeedChecks == 1 && r.SpeedWins <= 1 {
+				t.SpeedChecks++
+				t.SpeedWins += r.SpeedWins
+			}
 			t.MaxFrameReadMs = max(t.MaxFrameReadMs, r.MaxFrameReadMs)
 			t.MaxLocalWriteMs = max(t.MaxLocalWriteMs, r.MaxLocalWriteMs)
 			t.MaxCreditQueueMs = max(t.MaxCreditQueueMs, r.MaxCreditQueueMs)

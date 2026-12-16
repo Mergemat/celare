@@ -84,6 +84,35 @@ func TestUDPStreamReports(t *testing.T) {
 	}
 }
 
+func TestSpeedChecks(t *testing.T) {
+	var h History
+	now := time.Now()
+	for _, raw := range []string{
+		`{"ok":true,"durationMs":2,"speedChecks":1,"speedWins":0}`,
+		`{"ok":false,"durationMs":3,"speedChecks":1,"speedWins":1,"host":"private"}`,
+		`{"ok":true,"durationMs":4,"slowSwitches":1,"hedgeWins":1}`,
+		`{"ok":true,"durationMs":4,"speedWins":1}`,
+		`{"ok":true,"durationMs":4,"speedChecks":1,"speedWins":4}`,
+		`{"ok":true,"durationMs":4,"speedChecks":18446744073709551615,"speedWins":1}`,
+		`{"udp":true,"established":true,"durationMs":3,"speedChecks":1,"speedWins":1}`,
+		`{"ok":true,"durationMs":4,"speedChecks":"private"}`,
+	} {
+		h.record([]byte(raw), now)
+	}
+	s := h.snapshot(now)
+	if s == nil || s.TCP.Flows != 6 || s.TCP.SpeedChecks != 2 || s.TCP.SpeedWins != 1 || s.UDP.Attempts != 1 {
+		t.Fatalf("unexpected comparison counts: %+v", s)
+	}
+	b, err := json.Marshal(s)
+	if err != nil || !bytes.Contains(b, []byte(`"speedChecks":2`)) || !bytes.Contains(b, []byte(`"speedWins":1`)) ||
+		bytes.Contains(b, []byte("private")) || bytes.Contains(b, []byte("host")) {
+		t.Fatal("unexpected speed summary fields", err)
+	}
+	if h.snapshot(now.Add(window+time.Second)) != nil {
+		t.Fatal("comparison outlived the local window")
+	}
+}
+
 func TestUDPRetryReports(t *testing.T) {
 	var h History
 	now := time.Now()

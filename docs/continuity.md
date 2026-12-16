@@ -360,6 +360,14 @@ counts group flows by their last reported HTTP transport. Missing or
 unrecognized paths contribute to neither count. The maximum read, write
 and queue waits are in milliseconds.
 
+When a download slows down, Continuity 0.2.4 can compare the next bytes
+over HTTP/2 and HTTP/3 on the same gateway. `celare status` shows how
+often a faster transport took over. In JSON, `speedChecks` counts
+comparisons and `speedWins` counts those that moved the download.
+Zero counts are omitted. A win describes that moment. The transfer can
+still fail later. These checks keep the same profile and don't start a
+separate speed test.
+
 ## Isolated integration test
 
 ```sh
