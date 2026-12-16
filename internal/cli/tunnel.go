@@ -29,6 +29,10 @@ func (a *app) statusCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if t.Pending != nil {
+				// A trial may have started since the version check.
+				a.fixes = nil
+			}
 			var next []string
 			switch {
 			case t.Recovering && t.Pending != nil:
@@ -188,6 +192,7 @@ func endpointName(e *daemon.Endpoint) string {
 }
 
 type changeFlags struct {
+	tryFrom string
 	confirm string
 	probe   string
 	dryRun  bool
@@ -202,8 +207,12 @@ func (f *changeFlags) register(cmd *cobra.Command, probe bool) {
 }
 
 func (a *app) change(cmd *cobra.Command, action daemon.Action, nodeName string, f changeFlags) error {
+	wireAction := action
+	if f.tryFrom != "" {
+		wireAction = api.Try
+	}
 	c, err := a.client().CreateChange(cmd.Context(), api.ChangeRequest{
-		Action: action, Node: nodeName, Confirm: f.confirm, Probe: f.probe, DryRun: f.dryRun,
+		Action: wireAction, Node: nodeName, From: f.tryFrom, Confirm: f.confirm, Probe: f.probe, DryRun: f.dryRun,
 	})
 	if err != nil {
 		return err
@@ -216,9 +225,15 @@ func (a *app) change(cmd *cobra.Command, action daemon.Action, nodeName string, 
 	var next []string
 	switch c.State {
 	case daemon.Pending:
+		// Keep the warnings, but only offer to settle this trial. A
+		// service restart would discard the in-memory rollback target.
+		a.fixes = nil
 		next = pendingNext(c)
 	case daemon.Planned:
 		run := "celare " + string(action)
+		if f.tryFrom != "" {
+			run += " --try-from=" + quoteArg(f.tryFrom)
+		}
 		if f.confirm != "" {
 			run += " --confirm " + quoteArg(f.confirm)
 		}
@@ -294,19 +309,32 @@ func (a *app) connectCmd() *cobra.Command {
 		Long: `Bring the tunnel up through a node, or switch to another node while up.
 Without a node, reconnects the last one. Reads config.toml as it is now.
 
-Over a connection you depend on, make it provisional:
-  celare connect main/Tokyo --confirm 30s --probe https://www.gstatic.com/generate_204
-then 'celare confirm <id>' once you have checked it works.`,
+Try a profile for one minute while Home is connected.
+  celare connect --try-from=Home --probe https://www.gstatic.com/generate_204 -- main/Tokyo
+The target must use your global rules. Run 'celare confirm <id>' to keep it
+or 'celare revert <id>' to return early. If the old profile cannot restart,
+the trial ends disconnected.
+
+Use --confirm 30s to choose a different rollback time.`,
 		Args: maxArgs(1, "one node name"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := ""
 			if len(args) == 1 {
 				name = args[0]
 			}
+			if cmd.Flags().Changed("try-from") {
+				if f.tryFrom == "" || name == "" {
+					return failure("usage", "a trial needs both profile names", "celare connect --try-from=current -- target")
+				}
+				if !cmd.Flags().Changed("confirm") {
+					f.confirm = "60s"
+				}
+			}
 			return a.change(cmd, daemon.Connect, name, f)
 		},
 	}
 	f.register(cmd, true)
+	cmd.Flags().StringVar(&f.tryFrom, "try-from", "", "try another profile using global rules only if this profile is active (defaults to a 60s rollback)")
 	return cmd
 }
 

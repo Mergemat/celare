@@ -192,6 +192,111 @@ struct NodeTestsTests {
         #expect(model.latency["fast"]?.ok == true)
     }
 
+    @Test func tryFromMenuPreservesTheChoiceUntilKeep() async throws {
+        let f = try ContinuitySetupTests.Fixture()
+        defer { f.clean() }
+        try f.script("celare", """
+            printf '%s\\n' "$@" >> calls
+            case "$1" in
+              connect) echo '{"data":{}}' ;;
+              confirm) touch kept; echo '{"data":{}}' ;;
+              status)
+                if [ -f kept ]; then
+                  echo '{"data":{"state":"up","node":"--url=x","since":"2026-12-10T20:00:00Z"}}'
+                else
+                  echo '{"data":{"state":"up","node":"--url=x","since":"2026-12-10T20:00:00Z","pending":{"action":"connect","state":"pending","id":"abc","from":{"node":"my home"},"to":{"node":"--url=x"}}}}'
+                fi ;;
+              *) exit 1 ;;
+            esac
+            """)
+        let model = AppModel(cli: CLI(binary: f.directory.appendingPathComponent("celare")))
+        let old = node("my home"), candidate = node("--url=x")
+        var separate = node("separate")
+        separate.fullTunnel = true
+        model.nodes = [old, candidate, separate]
+        model.nodesLoaded = true
+        model.chosen = old.name
+        #expect(!model.canTry(candidate))
+        model.tunnel = Tunnel(state: "up", node: old.name, since: .now, pending: nil,
+                              version: "test", lastNode: old.name, system: nil)
+        #expect(!model.canTry(old))
+        #expect(!model.canTry(separate))
+        #expect(!model.canTry(node("removed")))
+        model.appVersion = "newer"
+        #expect(!model.canTry(candidate))
+        model.appVersion = "test"
+        #expect(model.canTry(candidate))
+        await model.tryNode(candidate)
+        #expect(model.error == nil)
+        #expect(model.chosen == old.name)
+        #expect(model.tunnel?.pending?.id == "abc")
+        #expect(!model.canTry(old))
+        await model.choose(separate.name)
+        await model.tryNode(old)
+        #expect(model.chosen == old.name)
+        let sent = f.read("calls")?.split(separator: "\n").map(String.init)
+        #expect(sent == ["connect", "--probe", "https://www.gstatic.com/generate_204",
+                         "--try-from=my home", "--confirm", "60s", "--json", "--", "--url=x", "status", "--json"])
+        await model.confirm("abc")
+        #expect(model.error == nil)
+        #expect(model.chosen == candidate.name)
+        #expect(model.tunnel?.pending == nil)
+    }
+
+    @Test func trialGuardsRejectStaleOrOverlappingClicks() async throws {
+        let f = try ContinuitySetupTests.Fixture()
+        defer { f.clean() }
+        try f.script("celare", """
+            echo "$*" >> calls
+            echo '{"data":{}}'
+            """)
+        let model = AppModel(cli: CLI(binary: f.directory.appendingPathComponent("celare")))
+        model.nodes = [node("saved"), node("trial"), node("other")]
+        model.chosen = "saved"
+        model.busy = "Connecting…"
+        await model.choose("other")
+        #expect(model.chosen == "saved")
+        let pending = Change(id: "current", action: "connect", state: "pending", from: Endpoint(node: "saved"),
+                             to: Endpoint(node: "trial"), createdAt: .now, deadline: .now.addingTimeInterval(60), reason: nil)
+        model.tunnel = Tunnel(state: "up", node: "trial", since: .now, pending: pending,
+                              version: "test", lastNode: "saved", system: nil)
+        await model.confirm("current")
+        await model.revert("current")
+        #expect(model.busy == "Connecting…")
+        model.busy = nil
+        await model.confirm("previous")
+        await model.revert("previous")
+        #expect(f.read("calls") == nil)
+        #expect(model.error == nil)
+    }
+
+    @Test func slowStatusCannotUndoANewerPendingTrial() async throws {
+        let f = try ContinuitySetupTests.Fixture()
+        defer { f.clean() }
+        try f.script("celare", """
+            if [ ! -f started ]; then
+              touch started
+              n=0
+              while [ ! -f release ] && [ "$n" -lt 500 ]; do sleep 0.01; n=$((n+1)); done
+              echo '{"data":{"state":"up","node":"saved","since":"2026-12-10T20:00:00Z"}}'
+            else
+              echo '{"data":{"state":"up","node":"trial","since":"2026-12-10T20:00:00Z","pending":{"action":"connect","state":"pending","id":"current"}}}'
+            fi
+            """)
+        let model = AppModel(cli: CLI(binary: f.directory.appendingPathComponent("celare")))
+        let old = Task { await model.refreshTunnel() }
+        for _ in 0..<500 {
+            if f.read("started") != nil { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(f.read("started") != nil)
+        await model.refreshTunnel()
+        #expect(model.tunnel?.pending?.id == "current")
+        try Data().write(to: f.directory.appendingPathComponent("release"))
+        await old.value
+        #expect(model.tunnel?.pending?.id == "current")
+    }
+
     @Test func skippedActiveMeasurementPreservesPriorResult() async throws {
         let f = try ContinuitySetupTests.Fixture()
         defer { f.clean() }

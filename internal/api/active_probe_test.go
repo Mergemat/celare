@@ -85,7 +85,7 @@ func TestActiveProbeTunnel(t *testing.T) {
 	info.UplinkWarning = "uplink_uncertain"
 	check(spec, "")
 	info.UplinkWarning = ""
-	d.Preflight = func(node.Node) error { check(spec, ""); return nil }
+	d.Preflight = func(node.Node, time.Duration) error { check(spec, ""); return nil }
 	req.ConfirmWithin = time.Minute
 	if _, err := d.Apply(t.Context(), req); err != nil {
 		t.Fatal(err)

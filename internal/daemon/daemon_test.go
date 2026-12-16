@@ -90,6 +90,26 @@ func connect(t *testing.T, d *daemon.Daemon, r daemon.Request) daemon.Change {
 	return c
 }
 
+func TestTrialChecksResolvedProfileBeforeSwitch(t *testing.T) {
+	d, tun, clock := newDaemon(t)
+	from, target := spec("old"), spec("new")
+	connect(t, d, daemon.Request{Action: daemon.Connect, Spec: from})
+	req := daemon.Request{Action: daemon.Connect, Spec: target, ConfirmWithin: time.Minute, TryFrom: "old"}
+	target.FullTunnel = true // a config edit after opening the menu
+	if _, err := d.Apply(t.Context(), req); !errors.Is(err, daemon.ErrTrialUnavailable) || d.Current() != from {
+		t.Fatalf("trial accepted a full tunnel: %v", err)
+	}
+	target.FullTunnel = false
+	c := connect(t, d, req)
+	if c.State != daemon.Pending || tun.Running() != "new" {
+		t.Fatalf("trial did not start: %+v", c)
+	}
+	clock.fireAll()
+	if tun.Running() != "old" || d.Current() != from || d.Tunnel().Pending != nil {
+		t.Fatal("timeout did not restore the original session")
+	}
+}
+
 func TestConnectWithoutConfirmIsCommitted(t *testing.T) {
 	d, tun, clock := newDaemon(t)
 	c := connect(t, d, daemon.Request{Action: daemon.Connect, Spec: spec("tokyo")})

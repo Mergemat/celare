@@ -136,14 +136,25 @@ func (a *app) warnStaleDaemon(cmd *cobra.Command) {
 	if history, _ := top.Flags().GetBool("history"); top.Name() == "status" && history {
 		return
 	}
-	ctx, cancel := context.WithTimeout(cmd.Context(), time.Second)
-	defer cancel()
-	t, err := a.client().Tunnel(ctx)
-	if err != nil || t.Version == "" || t.Version == Version {
+	t := a.quickTunnel(cmd.Context())
+	if t.Version == "" || t.Version == Version {
 		return
 	}
-	a.warnings = append(a.warnings, fmt.Sprintf("the background service is %s, this CLI is %s", t.Version, Version))
-	a.fixes = append(a.fixes, "celare service install")
+	a.warnings = append(a.warnings, fmt.Sprintf("the background service is %s, this CLI is %s. Updating reloads saved rules and can interrupt your VPN", t.Version, Version))
+	if t.Pending == nil {
+		a.fixes = append(a.fixes, "celare service install")
+	}
+}
+
+// A missing or unresponsive service must still be installable.
+func (a *app) quickTunnel(ctx context.Context) api.Tunnel {
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	t, err := a.client().Tunnel(ctx)
+	if err != nil {
+		return api.Tunnel{}
+	}
+	return t
 }
 
 func (a *app) client() *api.Client { return api.NewClient(a.env.Socket) }
@@ -199,7 +210,7 @@ func (a *app) fail(err error) int {
 		return exitUsage
 	case "daemon_unreachable":
 		return exitUnreachable
-	case "change_pending", "not_pending", "nothing_pending":
+	case "change_pending", "not_pending", "nothing_pending", "trial_unavailable":
 		return exitConflict
 	case "probe_failed":
 		return exitReverted

@@ -109,6 +109,10 @@ struct NodeRow: View {
         .help(tooltip(pairing: warning?.help))
         .contextMenu {
             Button(chosen && connected ? "Reconnect" : "Connect") { Task { await model.connect(node.name) } }
+                .disabled(model.tunnel?.pending != nil)
+            if model.canTry(node) {
+                Button("Try for 1 Minute") { Task { await model.tryNode(node) } }
+            }
             Button("Measure") { Task { await model.testNodes([node.name]) } }
                 .disabled(testing)
             Button("Test Download via Cloudflare (3 MB)") { Task { await model.testDownload(node) } }

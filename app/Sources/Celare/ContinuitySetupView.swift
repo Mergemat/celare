@@ -98,6 +98,7 @@ final class ContinuityPairing {
     private let runner: ContinuitySetup
     private(set) var task: Task<Void, Never>?
     var stage = Stage.editing
+    private(set) var expiresAt: Date?
     var advanced = false
     var confirmStop = false
     var form = ContinuityForm() {
@@ -130,6 +131,7 @@ final class ContinuityPairing {
     func start() {
         guard !running, !form.host.isEmpty, !form.profile.isEmpty, canInstall else { return }
         let request = form
+        expiresAt = nil
         stage = .working("Preparing setup…")
         task = Task {
             defer {
@@ -156,6 +158,13 @@ final class ContinuityPairing {
                     fail(ContinuitySetup.failure("routing_mismatch"))
                     return
                 }
+                // Use the earlier verified local certificate expiry. The
+                // helper may have completed just before the pin expired.
+                if let end = node.continuityExpiresAt, end <= .now {
+                    fail(ContinuitySetup.failure("pairing_expired"))
+                    return
+                }
+                expiresAt = node.continuityExpiresAt
                 stage = .paired
             } catch is CancellationError {
                 fail(CLI.Failure(code: "cancelled", message: "Setup stopped.",
@@ -410,6 +419,10 @@ struct ContinuitySetupView: View {
                     Button("Continue in Terminal…") { pairing.continueInTerminal() }
                         .buttonStyle(.link)
                         .foregroundStyle(Palette.blue)
+                } else if case .failed(let failure) = pairing.stage, failure.code == "pairing_expired",
+                          let guide = URL(string: "https://github.com/Mergemat/continuity/blob/main/INSTALL.md#maintenance-and-removal") {
+                    Link("Pairing guide", destination: guide)
+                        .foregroundStyle(Palette.blue)
                 }
                 Spacer()
                 Button("Cancel", action: close)
@@ -439,9 +452,19 @@ struct ContinuitySetupView: View {
                 .accessibilityHidden(true)
             headline(paired ? "“\(pairing.form.profile)” is ready" : "Finish pairing in Terminal")
             if paired {
-                detail(pairing.model.tunnel?.hasSession == true
-                       ? "HTTPS passed. Select this profile to switch VPNs immediately."
-                       : "HTTPS passed. Select this profile and click Connect.")
+                if let expiry = pairing.expiresAt {
+                    detail("HTTPS verified · Expires \(expiry.formatted(date: .abbreviated, time: .shortened))")
+                } else {
+                    detail("HTTPS verified")
+                }
+                if !pairing.model.serviceMissing && !pairing.model.serviceOutdated {
+                    if pairing.model.tunnel?.hasSession != true {
+                        detail("Select the profile, then click Connect.")
+                    } else if pairing.model.tunnel?.node != pairing.form.profile {
+                        detail(pairing.form.fullTunnel ? "Select the profile to switch VPNs."
+                               : "Right-click the profile to try it for a minute.")
+                    }
+                }
             } else {
                 detail("Sign in over SSH. The profile will appear in Celare.")
             }

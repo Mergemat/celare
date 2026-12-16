@@ -78,6 +78,39 @@ struct ContinuitySetupViewTests {
         #expect(fixture.read("calls") == "nodes list --json\nsubs list --json\n")
     }
 
+    @Test func reloadChecksTheEarlierPairingDeadline() async throws {
+        for (version, expiry) in [("0.2.6", "2037-01-02T03:04:05Z"), ("0.2.7", "2020-01-02T03:04:05Z")] {
+            let fixture = try Fixture()
+            defer { fixture.clean() }
+            try fixture.helper("echo '[ready]'", version: version)
+            let pairing = try makePairing(fixture)
+            try fixture.script("celare", """
+                echo "$*" >> calls
+                case "$*" in
+                    'nodes list --json')
+                        echo '{"data":[{"name":"My VPS","source":"config","protocol":"continuity","address":"192.0.2.1","port":8443,"continuityExpiresAt":"\(expiry)"}]}' ;;
+                    'subs list --json') echo '{"data":[]}' ;;
+                    *) exit 99 ;;
+                esac
+                """)
+            pairing.model.chosen = "Existing"
+            pairing.form.target = "192.0.2.1"
+            pairing.start()
+            await pairing.task?.value
+            if version == "0.2.6" {
+                #expect(pairing.expiresAt == ISO8601DateFormatter().date(from: expiry))
+                #expect(pairing.stage == .paired)
+            } else if case .failed(let failure) = pairing.stage {
+                #expect(failure.code == "pairing_expired")
+                #expect(pairing.expiresAt == nil)
+            } else {
+                Issue.record("An expired local pairing should not appear ready")
+            }
+            #expect(pairing.model.chosen == "Existing")
+            #expect(fixture.read("calls") == "nodes list --json\nsubs list --json\n")
+        }
+    }
+
     @Test func dualStackPairingChecksTheSavedEndpointWithoutSelectingIt() async throws {
         for installSecond in [true, false] {
             let fixture = try Fixture()

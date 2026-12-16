@@ -34,10 +34,11 @@ struct MenuView: View {
                 }
             }
             VStack(spacing: 0) { action }.padding(.top, 13)
-            if (model.phase == .ready || model.phase == .needsNodes) && model.serviceOutdated {
-                quietNote("The background service is out of date.", action: "Update") {
+            if (model.phase == .ready || model.phase == .needsNodes), let note = model.serviceUpdateNote {
+                quietNote(note, action: "Update") {
                     Task { await model.installService() }
                 }
+                .disabled(model.busy != nil)
             }
             if let removal = model.removal {
                 RemovalNote(removal: removal, model: model).padding(.top, 10)
@@ -240,6 +241,7 @@ struct MenuView: View {
         case .ready:
             if let pending = model.tunnel?.pending {
                 PendingBar(change: pending, model: model)
+                    .disabled(model.busy != nil)
             } else {
                 connectionButton
             }

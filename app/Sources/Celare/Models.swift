@@ -167,7 +167,7 @@ extension NodeView {
         let label = left <= 0 ? "Expired" : "Expires in \(days)"
         let date = end.formatted(.iso8601.year().month().day().time(includingFractionalSeconds: false).dateTimeSeparator(.space))
         let verb = left <= 0 ? "expired" : "expires"
-        return (label, "Pairing \(verb) at \(date) UTC. Renew the certificates on the Mac and gateway.")
+        return (label, "Pairing \(verb) at \(date) UTC. Replace the pairing on the Mac and gateway before reconnecting.")
     }
 
     /// The subscription this node came from, nil for nodes added by link.

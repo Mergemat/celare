@@ -88,6 +88,9 @@ const (
 type Request struct {
 	Action Action
 	Spec   *Spec
+	// TryFrom requires a timed switch from this active profile to a
+	// different profile using the saved global rules.
+	TryFrom string
 	// ConfirmWithin, when set, reverts the change unless it is confirmed
 	// before it elapses.
 	ConfirmWithin time.Duration
@@ -118,6 +121,7 @@ type Change struct {
 	Reason string `json:"reason,omitempty"`
 
 	from, to *Spec
+	trial    bool // an explicit TryFrom must never fall back to the candidate
 	stop     func() bool
 }
 
@@ -142,6 +146,7 @@ type Event struct {
 
 // Errors callers can branch on.
 var (
+	ErrTrialUnavailable   = errors.New("cannot start a trial from the current connection with these settings")
 	ErrPending            = errors.New("a change is pending")
 	ErrNothingPending     = errors.New("no change is pending")
 	ErrNotPending         = errors.New("change is not pending")
@@ -175,9 +180,9 @@ type Daemon struct {
 	clock  Clock
 	prober Prober
 
-	// Preflight checks a proposed node locally before an explicit switch
-	// can stop a session or discard a pending recovery target.
-	Preflight func(node.Node) error
+	// Preflight checks a node locally before a switch. Only a trial's
+	// rollback target must remain valid for the confirmation period.
+	Preflight func(node.Node, time.Duration) error
 	// Prepare can acquire a replacement while the previous routes are
 	// still live. A nil result requests the ordinary Start path.
 	Prepare func(context.Context, Spec) (*Prepared, error)
@@ -246,6 +251,17 @@ func (d *Daemon) apply(ctx context.Context, r Request, resume bool) (Change, err
 	pending, previous := d.pending, d.requestedLocked()
 	d.mu.Unlock()
 
+	// The menu can stay open across a config edit, a reconnect or a change
+	// made in Terminal. Check the resolved target and the actual running
+	// session together before preparing or stopping either tunnel.
+	if r.TryFrom != "" && (pending == nil || r.DryRun) {
+		if r.Action != Connect || r.ConfirmWithin <= 0 || r.Spec == nil || r.Spec.FullTunnel ||
+			r.Spec.NodeName == r.TryFrom || previous == nil || previous.NodeName != r.TryFrom ||
+			d.Current() != previous || (!r.DryRun && d.verifyTrial(previous) != nil) {
+			return Change{}, ErrTrialUnavailable
+		}
+	}
+
 	// Only the origin belongs in change history. Keep the full request,
 	// including any token in its path or query, local to this operation.
 	var origin string
@@ -270,6 +286,7 @@ func (d *Daemon) apply(ctx context.Context, r Request, resume bool) (Change, err
 		CreatedAt: d.clock.Now(),
 		from:      previous,
 		to:        r.Spec,
+		trial:     r.TryFrom != "",
 	}
 	if r.DryRun {
 		c.State = Planned
@@ -281,7 +298,12 @@ func (d *Daemon) apply(ctx context.Context, r Request, resume bool) (Change, err
 	}
 
 	if !resume && previous != nil && r.Spec != nil && d.Preflight != nil {
-		if err := d.Preflight(r.Spec.Node); err != nil {
+		if r.TryFrom != "" {
+			if err := d.Preflight(previous.Node, r.ConfirmWithin); err != nil {
+				return Change{}, fmt.Errorf("%w. The current profile may not reconnect. %w", ErrTrialUnavailable, err)
+			}
+		}
+		if err := d.Preflight(r.Spec.Node, 0); err != nil {
 			return Change{}, fmt.Errorf("%w: %s: %w", ErrStartFailed, describe(r.Spec), err)
 		}
 	}
@@ -297,11 +319,18 @@ func (d *Daemon) apply(ctx context.Context, r Request, resume bool) (Change, err
 		}
 		if p != nil {
 			defer p.Discard()
-			if err := ctx.Err(); err != nil {
-				return Change{}, err
-			}
 			prepared = p
 		}
+	}
+	// Preparation can span a client cancellation or the old engine's
+	// exit, even when it falls back to an ordinary (unprepared) start.
+	if prepared != nil || r.TryFrom != "" {
+		if err := ctx.Err(); err != nil {
+			return Change{}, err
+		}
+	}
+	if r.TryFrom != "" && d.Current() != previous {
+		return Change{}, ErrTrialUnavailable
 	}
 
 	// A failed manual reconnect during backoff must not cancel the
@@ -346,6 +375,18 @@ func (d *Daemon) apply(ctx context.Context, r Request, resume bool) (Change, err
 				return *c, errors.Join(probeErr, err)
 			}
 			return *c, fmt.Errorf("%w; reverted to %s", probeErr, describe(previous))
+		}
+	}
+	// Preparation and the traffic check precede the confirmation
+	// clock. If they consumed the original's remaining validity, go
+	// back now while it may still be possible to reconnect.
+	if c.trial && d.Preflight != nil {
+		if err := d.Preflight(previous.Node, r.ConfirmWithin); err != nil {
+			failed := fmt.Errorf("%w. The previous profile may not reconnect at the deadline. %w", ErrTrialUnavailable, err)
+			if restore := d.rollback(c, failed.Error()); restore != nil {
+				return *c, errors.Join(failed, restore)
+			}
+			return *c, fmt.Errorf("%w. Reverted to %s", failed, describe(previous))
 		}
 	}
 	if r.ConfirmWithin > 0 {
@@ -463,22 +504,22 @@ func (d *Daemon) expire(c *Change, after time.Duration) {
 	d.rollback(c, fmt.Sprintf("not confirmed within %s", after))
 }
 
-// An empty reason denotes a manual request. A failed rollback can leave
-// the candidate running or the tunnel down.
+// An empty reason denotes a manual request. Only legacy changes may
+// fall back to the candidate if the previous profile cannot start.
 func (d *Daemon) rollback(c *Change, reason string) error {
 	recovering := d.Recovery() != nil
 	d.setRecovery(nil)
 	var err error
-	if recovering {
-		// A dead, unconfirmed engine still needs cleanup. It must never
-		// become the fallback if starting the previous profile fails.
+	if recovering || c.trial {
+		// Detach first so switchTo cannot restart an expired trial and
+		// persist it as the user's choice. A dead engine also needs cleanup.
 		err = d.switchTo(nil)
 	}
 	if err == nil {
 		err = d.switchTo(c.from)
 	}
 	if err != nil {
-		if recovering && errors.Is(err, ErrStartFailed) {
+		if recovering && !c.trial && errors.Is(err, ErrStartFailed) {
 			// The old committed profile is still wanted, never the expired candidate.
 			d.setRecovery(c.from)
 		}

@@ -26,14 +26,27 @@ States: `planned` (dry run), `pending`, `committed`, `reverted`, `failed`.
 Only one change can be pending at a time. `confirm` and `revert` take the id,
 so an agent never confirms a change it didn't make.
 
-The daemon reverts to the exact previous tunnel, including the policy it
-was running then, even if `config.toml` was edited in between.
+For an explicit trial, `celare connect --try-from=Home -- Away` requires
+Home to be running and Away to use global rules. The default timer is
+60 seconds. Pass `--confirm` to set a different positive duration.
+The CLI sends `action: "try"` with the expected `from` profile so an
+older service rejects the request. The daemon verifies the source
+and resolved target under the change lock. It records an ordinary
+connect only after the preconditions pass. A mismatch returns
+`trial_unavailable` before any tunnel change.
+
+Rollback uses the saved tunnel and policy even if `config.toml` changes.
+Before starting an explicit trial and again before arming the countdown,
+the daemon checks whether the previous Continuity pairing will still be
+valid at the deadline. If the second check fails, rollback starts at once.
+If restoring the original fails, the trial ends disconnected. The candidate
+is never a fallback for an unconfirmed explicit trial.
 
 ## CLI
 
 ```
 celare status                                   tunnel, pending change, warnings
-celare connect [node] [--confirm D] [--probe URL] [--dry-run]
+celare connect [node] [--try-from NAME] [--confirm D] [--probe URL] [--dry-run]
 celare disconnect     [--confirm D] [--dry-run]
 celare apply          [--confirm D] [--probe URL] [--dry-run]   push config.toml to the tunnel
 celare confirm [id]                             keep the pending change
@@ -98,7 +111,7 @@ dns = "223.5.5.5"
 - Never interactive. Never prompts.
 - Every command that writes has `--dry-run`. File edits show the diff.
 
-Exit codes: `0` ok · `1` error · `2` usage · `3` daemon unreachable · `4` conflict (a change is pending) · `5` reverted (probe failed or not confirmed).
+Exit codes: `0` ok · `1` error · `2` usage · `3` daemon unreachable · `4` conflict (pending change or unavailable trial) · `5` reverted (probe failed or not confirmed).
 
 ### Alongside other VPNs
 
@@ -122,7 +135,7 @@ Errors: `{"error": {"code", "message", "hint", "problems"}}`.
 
 ```
 GET  /v1/tunnel                    state, node, since, pending change, system info
-POST /v1/changes                   {"action": "connect"|"disconnect"|"apply", "node", "confirm", "probe", "dryRun"}
+POST /v1/changes                   {"action": "connect"|"try"|"disconnect"|"apply", "node", "from", "confirm", "probe", "dryRun"}
 GET  /v1/changes                   recent changes, newest first
 GET  /v1/changes/{id}
 POST /v1/changes/{id}/confirm

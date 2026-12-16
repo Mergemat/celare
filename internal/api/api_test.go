@@ -160,6 +160,11 @@ func TestErrorsCarryACodeAndAHint(t *testing.T) {
 		{api.ChangeRequest{Action: "connect"}, "no_node"},
 		{api.ChangeRequest{Action: "apply"}, "tunnel_down"},
 		{api.ChangeRequest{Action: "teleport"}, "bad_request"},
+		{api.ChangeRequest{Action: api.Try, From: "osaka", Node: "tokyo", Confirm: "1m"}, "trial_unavailable"},
+		{api.ChangeRequest{Action: api.Try, From: "osaka", Node: "tokyo"}, "bad_request"},
+		{api.ChangeRequest{Action: api.Try, From: "osaka", Confirm: "1m"}, "bad_request"},
+		{api.ChangeRequest{Action: api.Try, Node: "tokyo", Confirm: "1m"}, "bad_request"},
+		{api.ChangeRequest{Action: "connect", From: "osaka", Node: "tokyo", Confirm: "1m"}, "bad_request"},
 		{api.ChangeRequest{Action: "connect", Node: "tokyo", Confirm: "soon"}, "bad_request"},
 	}
 	for _, tc := range cases {

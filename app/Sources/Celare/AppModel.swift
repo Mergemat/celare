@@ -66,6 +66,8 @@ final class AppModel {
     var appVersion: String?
 
     private var poller: Task<Void, Never>?
+    @ObservationIgnored private var statusRequest = 0
+    @ObservationIgnored private var appliedStatusRequest = 0
     private var noticeTask: Task<Void, Never>?
 
     init(cli: CLI = .locate()) {
@@ -107,6 +109,15 @@ final class AppModel {
     var serviceOutdated: Bool {
         guard let app = appVersion, let daemon = tunnel?.version else { return false }
         return app != daemon
+    }
+
+    // Restarting loses the in-memory rollback timer and reloads the saved rules.
+    var serviceUpdateNote: String? {
+        guard serviceOutdated, tunnel?.pending == nil else { return nil }
+        if tunnel?.hasSession == true || tunnel?.isRecovering == true {
+            return "Updating the service interrupts your VPN and reloads saved rules."
+        }
+        return "The background service is out of date."
     }
 
     /// Nodes added by link first, then each subscription in config order.
@@ -154,11 +165,19 @@ final class AppModel {
     }
 
     func refreshTunnel() async {
+        // A slow background poll must not overwrite the status fetched
+        // after a trial, Keep, Revert or service update.
+        statusRequest += 1
+        let request = statusRequest
+        let result: Result<Tunnel, CLI.Failure>
         do {
-            apply(tunnel: .success(try await cli.run(["status"], as: Tunnel.self)))
+            result = .success(try await cli.run(["status"], as: Tunnel.self))
         } catch let failure as CLI.Failure {
-            apply(tunnel: .failure(failure))
-        } catch {}
+            result = .failure(failure)
+        } catch { return }
+        guard request > appliedStatusRequest else { return }
+        appliedStatusRequest = request
+        apply(tunnel: result)
     }
 
     func apply(tunnel result: Result<Tunnel, CLI.Failure>) {
@@ -269,6 +288,7 @@ final class AppModel {
 
     /// A manual pick also takes over a pending Connect request.
     func choose(_ node: String) async {
+        guard busy == nil, tunnel?.pending == nil, nodes.contains(where: { $0.name == node }) else { return }
         chosen = node
         guard waitingForNode || tunnel?.isRecovering == true || (tunnel?.hasSession == true && tunnel?.node != node) else { return }
         await connect(node)
@@ -277,7 +297,7 @@ final class AppModel {
     /// Without a previous choice or a measured result, use the first
     /// successful probe, including one already running in the background.
     func connect(_ node: String? = nil) async {
-        guard busy == nil, !nodes.isEmpty else { return }
+        guard busy == nil, tunnel?.pending == nil, !nodes.isEmpty else { return }
         guard let target = node ?? connectTarget else {
             guard !needsNodeChoice else { return }
             waitingForNode = true
@@ -285,14 +305,50 @@ final class AppModel {
             return
         }
         chosen = target
-        connecting = target
-        defer { connecting = nil }
-        await perform("Connecting…", ["connect", "--probe", "https://www.gstatic.com/generate_204", "--", target])
+        await startConnection(target)
     }
 
-    func disconnect() async { await perform("Disconnecting…", ["disconnect"]) }
-    func confirm(_ id: String) async { await perform("Keeping…", ["confirm", id]) }
-    func revert(_ id: String) async { await perform("Reverting…", ["revert", id]) }
+    /// The service owns the rollback timer even after the menu closes.
+    /// A trial never opts a profile out of the user's saved routing rules.
+    func canTry(_ candidate: NodeView) -> Bool {
+        guard phase == .ready, busy == nil, connecting == nil, !serviceOutdated,
+              let tunnel, tunnel.isUp, tunnel.pending == nil,
+              let current = tunnel.node, current != candidate.name else { return false }
+        return candidate.fullTunnel != true && nodes.contains(candidate)
+    }
+
+    func tryNode(_ candidate: NodeView) async {
+        // The service rechecks the source and the resolved routing mode under its lock.
+        guard canTry(candidate), let original = tunnel?.node else { return }
+        await startConnection(candidate.name, tryingFrom: original)
+    }
+
+    private func startConnection(_ target: String, tryingFrom original: String? = nil) async {
+        connecting = target
+        defer { connecting = nil }
+        var args = ["connect", "--probe", "https://www.gstatic.com/generate_204"]
+        if let original { args += ["--try-from=\(original)", "--confirm", "60s"] }
+        await perform("Connecting…", args + ["--", target])
+    }
+
+    func disconnect() async {
+        guard busy == nil, tunnel?.pending == nil else { return }
+        await perform("Disconnecting…", ["disconnect"])
+    }
+
+    func confirm(_ id: String) async {
+        guard busy == nil, let change = tunnel?.pending, change.id == id else { return }
+        await perform("Keeping…", ["confirm", id])
+        if error == nil, change.action == "connect",
+           let kept = change.to?.node, tunnel?.pending == nil, tunnel?.node == kept {
+            chosen = kept
+        }
+    }
+
+    func revert(_ id: String) async {
+        guard busy == nil, tunnel?.pending?.id == id else { return }
+        await perform("Reverting…", ["revert", id])
+    }
 
     /// Probes authenticate on the physical uplink. Opening the menu should
     /// never reveal this device to an inactive server.
@@ -406,8 +462,14 @@ final class AppModel {
     }
 
     func installService() async {
+        guard busy == nil, tunnel?.pending == nil else { return }
         busy = "Installing…"
         defer { busy = nil }
+        if serviceOutdated {
+            // The last menu poll may predate a trial started from Terminal.
+            await refreshTunnel()
+            guard serviceUpdateNote != nil else { return }
+        }
         do {
             try await cli.installService()
             error = nil

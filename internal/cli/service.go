@@ -164,6 +164,14 @@ func xmlEscape(s string) string {
 	return strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace(s)
 }
 
+// A missing or broken service still needs to be repairable.
+func checkServiceRestart(t api.Tunnel) error {
+	if t.Pending != nil {
+		return failure("change_pending", "a service restart would discard a pending VPN change", "confirm or revert it first with the commands in `celare status`")
+	}
+	return nil
+}
+
 func (a *app) serviceInstallCmd() *cobra.Command {
 	var dryRun bool
 	var uid int
@@ -186,6 +194,14 @@ func (a *app) serviceInstallCmd() *cobra.Command {
 				return a.ok(data, func(w io.Writer) {
 					fmt.Fprintf(w, "would install %s and %s for %s:\n\n%s", daemonBinary, plistPath, u.Username, p)
 				})
+			}
+			// The app and Homebrew enter here already elevated. Check again
+			// after authentication, against the socket owned by this service.
+			if os.Geteuid() == 0 {
+				a.env.Socket = api.DefaultSocket
+			}
+			if err := checkServiceRestart(a.quickTunnel(cmd.Context())); err != nil {
+				return err
 			}
 			if os.Geteuid() != 0 {
 				return a.escalate("service", "install", "--uid", u.Uid)
@@ -212,7 +228,7 @@ func (a *app) serviceInstallCmd() *cobra.Command {
 			}
 			return a.ok(data, func(w io.Writer) {
 				fmt.Fprintf(w, "installed and started the daemon for %s\n", u.Username)
-			}, "celare nodes list", "celare connect <node> --confirm 30s")
+			}, "celare status", "celare nodes list")
 		},
 	}
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "show what would be installed")

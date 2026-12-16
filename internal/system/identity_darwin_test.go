@@ -218,6 +218,28 @@ func TestContinuityIdentityCertificateErrors(t *testing.T) {
 	}
 }
 
+func TestTrialSourceCertificateWindow(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	for _, role := range []string{"device", "gateway"} {
+		cfg, dir, n := savedIdentity(t, now)
+		// testCertificate makes a leaf with a one-hour lifetime after its test time.
+		end := now.Add(3 * time.Second)
+		if err := os.WriteFile(filepath.Join(dir, role+".pem"), testCertificate(t, end.Add(-time.Hour)), 0600); err != nil {
+			t.Fatal(err)
+		}
+		for _, window := range []time.Duration{0, time.Second, 3 * time.Second, time.Minute} {
+			_, err := checkedPairFor(cfg, n, uint32(os.Geteuid()), now, window)
+			if window < 3*time.Second {
+				if err != nil {
+					t.Fatalf("still valid: %v", err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), role+" certificate expires before") {
+				t.Fatalf("missed %s expiry in %v: %v", role, window, err)
+			}
+		}
+	}
+}
+
 // All public entry points must reject a bad saved pairing before account
 // lookup, helper discovery, opening a utun or starting a subprocess.
 func TestContinuityIdentityCheckedBeforeLaunch(t *testing.T) {
@@ -228,20 +250,20 @@ func TestContinuityIdentityCheckedBeforeLaunch(t *testing.T) {
 	now := time.Now()
 	cfg, dir, n := savedIdentity(t, now)
 	preflight := IdentityPreflight(cfg, owner)
-	if err := preflight(n); err != nil {
+	if err := preflight(n, 0); err != nil {
 		t.Fatalf("valid identity: %v", err)
 	}
-	if err := IdentityPreflight(cfg, owner+1)(n); err == nil {
+	if err := IdentityPreflight(cfg, owner+1)(n, 0); err == nil {
 		t.Fatal("accepted a different owner's identity")
 	}
 	if err := os.WriteFile(filepath.Join(dir, "gateway.pem"), testCertificate(t, now.Add(-24*time.Hour)), 0600); err != nil {
 		t.Fatal(err)
 	}
 	const want = "Continuity gateway certificate has expired"
-	if err := preflight(n); err == nil || !strings.HasPrefix(err.Error(), want) {
+	if err := preflight(n, 0); err == nil || !strings.HasPrefix(err.Error(), want) {
 		t.Fatalf("switch missed the expired gateway certificate: %v", err)
 	}
-	if err := preflight(node.Node{Protocol: "trojan"}); err != nil {
+	if err := preflight(node.Node{Protocol: "trojan"}, time.Minute); err != nil {
 		t.Fatalf("unrelated node: %v", err)
 	}
 	launch := PacketLauncher(cfg, owner, nil, nil)

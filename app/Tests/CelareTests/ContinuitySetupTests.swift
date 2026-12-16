@@ -210,13 +210,17 @@ struct ContinuitySetupTests {
         defer { f.clean() }
         for code in ["ssh_failed", "routing_required", "routing_mismatch", "probe_failed", "admin_required", "profile_taken",
                      "no_ipv4_route", "no_ipv6_route", "no_default_route",
-                     "service_outdated", "config_invalid", "gateway_failed", "setup_failed", "private_key"] {
+                     "service_outdated", "config_invalid", "gateway_failed", "pairing_expired", "setup_failed", "private_key"] {
             try f.helper("echo 'SECRET'\necho '[error:\(code)]'\nexit 1")
             do {
                 try await f.runner.run(target: "test", name: "Home", port: 8443, allPorts: false, fullTunnel: false) { _ in }
                 Issue.record("Reported success for a failed helper")
             } catch let failure as CLI.Failure {
                 #expect(failure.code == (code == "private_key" ? "setup_failed" : code))
+                if code == "pairing_expired" {
+                    #expect(failure.message.contains("expired"))
+                    #expect(failure.hint?.contains("can’t renew") == true)
+                }
                 #expect(!String(describing: failure).contains("SECRET") && !String(describing: failure).contains("private_key"))
             }
         }

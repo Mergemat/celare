@@ -55,7 +55,7 @@ func TestSwitchPreflightPreservesSession(t *testing.T) {
 	d.OnSettled = func(*daemon.Spec) { t.Fatal("changed the saved target") }
 	invalid := errors.New("expired certificate")
 	calls := 0
-	d.Preflight = func(n node.Node) error {
+	d.Preflight = func(n node.Node, _ time.Duration) error {
 		calls++
 		if n.Protocol != node.Continuity {
 			t.Fatalf("wrong candidate: %v", n.Protocol)
@@ -91,7 +91,7 @@ func TestSwitchPreflightPreservesRecovery(t *testing.T) {
 	saved := spec("saved")
 	tun.failFor = saved.NodeName
 	invalid := errors.New("missing identity")
-	d.Preflight = func(node.Node) error { return invalid }
+	d.Preflight = func(node.Node, time.Duration) error { return invalid }
 	if err := d.Resume(t.Context(), saved); !errors.Is(err, daemon.ErrStartFailed) || d.Recovery() != saved {
 		t.Fatalf("expected deferred resume: %v, %+v", err, d.Tunnel())
 	}
@@ -110,7 +110,7 @@ func TestSwitchPreflightRespectsPendingChange(t *testing.T) {
 	d, _, clock := newDaemon(t)
 	active, trial := spec("active"), spec("trial")
 	connect(t, d, daemon.Request{Action: daemon.Connect, Spec: active})
-	d.Preflight = func(n node.Node) error {
+	d.Preflight = func(n node.Node, _ time.Duration) error {
 		if n.Name != trial.NodeName {
 			t.Fatalf("unexpected preflight of %s", n.Name)
 		}
@@ -229,6 +229,65 @@ func TestRollbackFailures(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// An explicit trial never authorizes the candidate as a rollback target.
+// Expiry must work without a menu process, including after an engine crash.
+func TestExplicitTrialRollbackFailureDisconnects(t *testing.T) {
+	for _, trigger := range []string{"timeout", "revert", "probe", "lost engine"} {
+		t.Run(trigger, func(t *testing.T) {
+			tun, clock := &observedTunnel{}, &fakeClock{}
+			d := daemon.New(tun, clock, probeFunc(func(context.Context, string) error {
+				return errors.New("probe failed")
+			}))
+			original := spec("saved")
+			connect(t, d, daemon.Request{Action: daemon.Connect, Spec: original})
+			saved := original
+			d.OnSettled = func(s *daemon.Spec) { saved = s }
+			tun.failFor = "saved"
+			starts := 0
+			tun.onStart = func(s daemon.Spec) error {
+				if s.NodeName == "trial" {
+					starts++
+				}
+				return nil
+			}
+			req := daemon.Request{Action: daemon.Connect, Spec: spec("trial"), TryFrom: "saved", ConfirmWithin: time.Minute}
+			if trigger == "probe" {
+				req.Probe = "https://example.test"
+			}
+			c, err := d.Apply(t.Context(), req)
+			if trigger == "probe" {
+				if !errors.Is(err, daemon.ErrProbeFailed) {
+					t.Fatalf("expected failed probe, got %v", err)
+				}
+			} else {
+				if err != nil || c.State != daemon.Pending || saved != original {
+					t.Fatalf("trial did not start provisionally: %+v, %v", c, err)
+				}
+				if trigger == "revert" {
+					if _, err := d.Revert(c.ID); !errors.Is(err, daemon.ErrStartFailed) {
+						t.Fatalf("expected failed rollback, got %v", err)
+					}
+				} else {
+					tun.exited = trigger == "lost engine"
+					clock.now = *c.Deadline
+					clock.fireAll()
+				}
+			}
+			if got, ok := d.Change(c.ID); !ok || got.State != daemon.Failed || !strings.Contains(got.Reason, "the tunnel is down") {
+				t.Fatalf("missing rollback failure: %+v", got)
+			}
+			tun.failFor = ""
+			if err := d.Restart("delayed retry", func() bool { return true }); err != nil {
+				t.Fatal(err)
+			}
+			checkDown(t, d)
+			if starts != 1 || saved != nil || d.Tunnel().Pending != nil || d.Recovery() != nil || tun.Running() != "" {
+				t.Fatalf("unapproved fallback: starts=%d saved=%v state=%+v", starts, saved, d.Tunnel())
+			}
+		})
 	}
 }
 
@@ -445,6 +504,80 @@ type trialTunnel struct {
 
 func (t *trialTunnel) VerifyCapture() error { return t.capture() }
 
+func TestTrialChecksRollbackIdentityBeforeSwitch(t *testing.T) {
+	d, tun, clock := newDaemon(t)
+	active := spec("current")
+	active.Node.Protocol = node.Continuity
+	connect(t, d, daemon.Request{Action: daemon.Connect, Spec: active})
+	invalid := errors.New("certificate expires during the trial")
+	d.Preflight = func(n node.Node, validFor time.Duration) error {
+		if n.Protocol == node.Continuity {
+			if validFor != time.Minute {
+				t.Fatalf("source validity window %v", validFor)
+			}
+			return invalid
+		}
+		if validFor != 0 {
+			t.Fatal("applied a rollback requirement to the candidate")
+		}
+		return nil
+	}
+	d.Prepare = func(context.Context, daemon.Spec) (*daemon.Prepared, error) {
+		t.Fatal("prepared another VPN before checking rollback")
+		return nil, nil
+	}
+	req := daemon.Request{Action: daemon.Connect, Spec: spec("other"), TryFrom: "current", ConfirmWithin: time.Minute}
+	c, err := d.Apply(t.Context(), req)
+	if !errors.Is(err, daemon.ErrTrialUnavailable) || !errors.Is(err, invalid) || c.ID != "" ||
+		d.Current() != active || tun.Running() != "current" || len(clock.fires) != 0 || len(d.Changes()) != 1 {
+		t.Fatalf("trial with no viable rollback: %+v, %v", c, err)
+	}
+	// A direct switch remains available for leaving the expiring profile.
+	d.Prepare = nil
+	req.TryFrom, req.ConfirmWithin = "", 0
+	if c := connect(t, d, req); c.State != daemon.Committed || tun.Running() != "other" {
+		t.Fatal("blocked an ordinary switch")
+	}
+}
+
+func TestTrialAccountsForProbeTimeBeforeStartingTimer(t *testing.T) {
+	tun, clock := new(fakeTunnel), new(fakeClock)
+	expires := clock.Now().Add(time.Minute + time.Second)
+	d := daemon.New(tun, clock, probeFunc(func(context.Context, string) error {
+		clock.now = clock.now.Add(2 * time.Second)
+		return nil
+	}))
+	original := spec("old")
+	original.Node.Protocol = node.Continuity
+	connect(t, d, daemon.Request{Action: daemon.Connect, Spec: original})
+	d.Preflight = func(n node.Node, validFor time.Duration) error {
+		if n.Protocol == node.Continuity && !expires.After(clock.Now().Add(validFor)) {
+			return errors.New("deadline exceeds validity")
+		}
+		return nil
+	}
+	c, err := d.Apply(t.Context(), daemon.Request{Action: daemon.Connect, Spec: spec("new"),
+		TryFrom: "old", ConfirmWithin: time.Minute, Probe: "https://example.test"})
+	if !errors.Is(err, daemon.ErrTrialUnavailable) || c.State != daemon.Reverted ||
+		tun.Running() != "old" || d.Tunnel().Pending != nil || len(clock.fires) != 0 {
+		t.Fatalf("should restore immediately before expiry: %+v %v", c, err)
+	}
+}
+
+func TestTrialRequiresHealthyOriginal(t *testing.T) {
+	tun := &trialTunnel{capture: func() error { return errors.New("route changed") }}
+	d := daemon.New(tun, &fakeClock{}, probeFunc(func(context.Context, string) error {
+		t.Fatal("probe ran despite failed check of the original capture")
+		return nil
+	}))
+	connect(t, d, daemon.Request{Action: daemon.Connect, Spec: spec("old")})
+	_, err := d.Apply(t.Context(), daemon.Request{Action: daemon.Connect, Spec: spec("new"),
+		TryFrom: "old", ConfirmWithin: time.Minute, Probe: "https://example.test"})
+	if !errors.Is(err, daemon.ErrTrialUnavailable) || tun.Running() != "old" || d.Tunnel().Pending != nil {
+		t.Fatalf("trial from a damaged connection: %v", err)
+	}
+}
+
 func TestCaptureDuringTrial(t *testing.T) {
 	for _, stage := range []string{"before probe", "after probe", "on confirm", "deadline during verification"} {
 		t.Run(stage, func(t *testing.T) {
@@ -520,6 +653,33 @@ func TestProbeHistoryKeepsOnlyOrigin(t *testing.T) {
 				t.Fatal("invalid target changed tunnel or exposed URL")
 			}
 		}
+	}
+}
+
+func TestTrialInterruptedDuringPreparationDoesNotSwitch(t *testing.T) {
+	for _, cause := range []string{"client canceled", "original exited"} {
+		t.Run(cause, func(t *testing.T) {
+			tun := &observedTunnel{}
+			d := daemon.New(tun, &fakeClock{}, nil)
+			connect(t, d, daemon.Request{Action: daemon.Connect, Spec: spec("old")})
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			want := context.Canceled
+			d.Prepare = func(context.Context, daemon.Spec) (*daemon.Prepared, error) {
+				if cause == "client canceled" {
+					cancel()
+				} else {
+					tun.exited = true
+					want = daemon.ErrTrialUnavailable
+				}
+				return nil, nil // a profile using the ordinary start path
+			}
+			_, err := d.Apply(ctx, daemon.Request{Action: daemon.Connect, Spec: spec("new"),
+				TryFrom: "old", ConfirmWithin: time.Minute})
+			if !errors.Is(err, want) || tun.Running() != "old" || d.Tunnel().Pending != nil {
+				t.Fatalf("interrupted trial changed the tunnel: %v, %+v", err, d.Tunnel())
+			}
+		})
 	}
 }
 

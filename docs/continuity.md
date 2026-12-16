@@ -31,10 +31,31 @@ keeps your current VPN up while it authenticates the gateway. If the gateway
 cannot be reached, your current VPN stays connected. Full tunnel and profiles
 that proxy everything without rules still need to open a new tunnel first.
 
-Selecting a profile starts the change. For a timed rollback, use
-`celare connect "My VPS" --confirm 60s`. Check your apps and run `celare confirm ID`
-with the returned ID to keep the connection. A tunnel change can briefly expose
-traffic to the ordinary network. There is no kill switch.
+Clicking another profile switches immediately. To try a profile that uses your
+rules, right-click it while connected and choose **Try for 1 Minute** in Celare
+0.4.5 or later. A failed HTTPS check triggers rollback. If the check passes,
+choose **Keep** or **Revert**. Closing the menu leaves the timer running.
+When time runs out, Celare tries to restore your previous connection.
+If it cannot reconnect, it disconnects and leaves the trial unsaved.
+Check your connection before sending traffic.
+
+If you’re leaving a Continuity profile, its certificates need to stay valid
+through the trial. Celare checks them before switching and again when
+the timer starts. You can still switch normally from an expiring profile.
+
+In Terminal, replace `Home` with the active profile name.
+
+```sh
+celare connect --try-from="Home" --probe https://www.gstatic.com/generate_204 -- "My VPS"
+```
+
+Use `celare confirm ID` or `celare revert ID` with the returned ID.
+If the original profile is no longer active or the target skips global rules,
+Celare cancels the trial before changing the tunnel. Older versions can use
+`celare connect --confirm 60s -- "My VPS"` without these extra checks.
+
+A profile change can interrupt open connections and briefly expose traffic
+to the ordinary network. There is no kill switch.
 
 The menu and `celare nodes list` warn during the last seven days of a pairing.
 Celare checks local certificates before closing a working VPN. Renew the
@@ -219,12 +240,42 @@ one. A timeout alone cannot identify the cause. For hostnames with both A
 and AAAA records, Celare can use whichever family has a route. A paired
 gateway with one pinned IP still needs a route for that IP.
 
+## Update an existing Mac
+
+Run `celare status` first. **Keep** or **Revert** any trial before updating.
+A service restart ends the rollback timer. It tries to restore the last
+committed profile by name using the current saved rules and DNS. While
+connected, review `celare apply --dry-run` for unintended policy changes. If the
+profile is missing or the saved settings are wrong, fix that first.
+
+With Homebrew and Continuity 0.2.3 or later, stage the protected Mac core
+as your regular user. The active session keeps its existing core.
+
+```sh
+brew upgrade mergemat/tap/continuity && continuity core update && continuity core status
+```
+
+Check that the installed core matches this release. Stop if verification fails. No VPS update
+or new pairing is needed. If only the core changed, Celare will use it on
+the next connection.
+
+Upgrade Celare when an interruption is safe and you have another way
+online. Traffic can leave the VPN while the service restarts.
+
+```sh
+brew upgrade --cask mergemat/tap/celare
+celare status
+```
+
+The cask attempts to update the service. If it is still outdated or
+unavailable, use the app's **Update** or **Install background service**
+button, or run `celare service install`. Administrator approval can be
+requested separately for the core and service. Check `celare status` again
+and verify the intended profile, routing mode and apps before resuming work.
+Timed rollback applies to tunnel changes only. It cannot undo an installation.
+
 ## Local setup
 
-Keep the app and service on the same version. With Continuity 0.2.3 or later,
-run `continuity core status` to compare the copy Celare uses with the installed
-Homebrew release. Use `continuity core update` to update that copy for the next
-connection. It leaves the gateway and profiles alone.
 An administrator installs the verified macOS executable at
 `/Library/PrivilegedHelperTools/continuity-core` with owner root and mode
 0755. The daemon rejects symlinks and requires the executable and its

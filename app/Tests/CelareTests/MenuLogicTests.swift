@@ -30,6 +30,25 @@ struct MenuLogicTests {
         #expect(nodes[2].pairingWarning(now: end) == nil)
     }
 
+    @Test func serviceUpdateDefersPendingChanges() throws {
+        let model = AppModel(cli: CLI(binary: URL(fileURLWithPath: "/unused")))
+        model.appVersion = "0.4.4"
+        let active = #"{"state":"up","node":"VPS","since":0,"version":"0.4.3"}"#
+        model.tunnel = try JSONDecoder().decode(Tunnel.self, from: Data(active.utf8))
+        #expect(model.serviceUpdateNote?.contains("interrupts") == true)
+        for state in ["up", "down"] {
+            let pending = #"{"state":"\#(state)","since":0,"version":"0.4.3","pending":{"id":"test","action":"connect","state":"pending"}}"#
+            model.tunnel = try JSONDecoder().decode(Tunnel.self, from: Data(pending.utf8))
+            #expect(model.serviceOutdated)
+            #expect(model.serviceUpdateNote == nil)
+        }
+        let down = #"{"state":"down","since":0,"version":"0.4.3"}"#
+        model.tunnel = try JSONDecoder().decode(Tunnel.self, from: Data(down.utf8))
+        #expect(model.serviceUpdateNote == "The background service is out of date.")
+        model.appVersion = "0.4.3"
+        #expect(model.serviceUpdateNote == nil)
+    }
+
     @Test func activeRulesAndRecoveryComeFromTheRunningService() throws {
         let model = AppModel()
         model.nodes = [NodeView(name: "VPS", source: "config", protocol: "continuity",

@@ -202,6 +202,16 @@ func (s *Server) createChange(w http.ResponseWriter, r *http.Request) {
 		fail(w, &Error{Code: "bad_request", Message: fmt.Sprintf("confirm %q is not a duration", req.Confirm), Hint: "use a duration such as 30s or 2m"})
 		return
 	}
+	if req.Action == Try {
+		if req.From == "" || req.Node == "" || within <= 0 {
+			fail(w, &Error{Code: "bad_request", Message: "a trial needs a current profile, a target and a positive confirmation duration"})
+			return
+		}
+		req.Action = daemon.Connect
+	} else if req.From != "" {
+		fail(w, &Error{Code: "bad_request", Message: "from requires a trial"})
+		return
+	}
 	var spec *daemon.Spec
 	switch req.Action {
 	case daemon.Connect:
@@ -233,16 +243,19 @@ func (s *Server) createChange(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	default:
-		fail(w, &Error{Code: "bad_request", Message: fmt.Sprintf("action %q is not one of connect, disconnect, apply", req.Action)})
+		fail(w, &Error{Code: "bad_request", Message: fmt.Sprintf("action %q is not one of connect, try, disconnect, apply", req.Action)})
 		return
 	}
 	c, err := s.Daemon.Apply(r.Context(), daemon.Request{
-		Action: req.Action, Spec: spec, ConfirmWithin: within, Probe: req.Probe, DryRun: req.DryRun,
+		Action: req.Action, Spec: spec, TryFrom: req.From, ConfirmWithin: within, Probe: req.Probe, DryRun: req.DryRun,
 	})
 	if err != nil {
 		e := daemonError(err)
 		if c.ID != "" {
 			e.Change = &c
+		}
+		if errors.Is(err, daemon.ErrTrialUnavailable) && c.State == daemon.Failed {
+			e.Hint = rollbackHint
 		}
 		if errors.Is(err, daemon.ErrProbeFailed) {
 			if c.State == daemon.Failed {
@@ -320,6 +333,8 @@ func (s *Server) tunnel() Tunnel {
 func daemonError(err error) *Error {
 	msg := err.Error()
 	switch {
+	case errors.Is(err, daemon.ErrTrialUnavailable):
+		return &Error{Code: "trial_unavailable", Message: msg, Hint: "check the active profile in `celare status` and choose a different profile that uses your rules"}
 	case errors.Is(err, daemon.ErrPending):
 		return &Error{Code: "change_pending", Message: msg, Hint: "confirm or revert the pending change first; `celare status` shows it"}
 	case errors.Is(err, daemon.ErrNothingPending):
@@ -343,6 +358,7 @@ var statusCodes = map[string]int{
 	"bad_request":       http.StatusBadRequest,
 	"node_not_found":    http.StatusNotFound,
 	"change_not_found":  http.StatusNotFound,
+	"trial_unavailable": http.StatusConflict,
 	"change_pending":    http.StatusConflict,
 	"nothing_pending":   http.StatusConflict,
 	"not_pending":       http.StatusConflict,

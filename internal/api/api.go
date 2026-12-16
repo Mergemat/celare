@@ -13,11 +13,17 @@ import (
 // DefaultSocket is where the installed daemon listens.
 const DefaultSocket = "/var/run/celare.sock"
 
+// Try is a distinct wire action so an older daemon rejects the request
+// instead of ignoring its preconditions and doing an ordinary connect.
+const Try daemon.Action = "try"
+
 // ChangeRequest is the body of POST /v1/changes.
 type ChangeRequest struct {
 	Action daemon.Action `json:"action"`
 	// Node for connect; empty reconnects the last node.
 	Node string `json:"node,omitempty"`
+	// From is required for Try. The service checks it under the change lock.
+	From string `json:"from,omitempty"`
 	// Confirm is a duration ("30s"): the change reverts unless confirmed
 	// within it.
 	Confirm string `json:"confirm,omitempty"`

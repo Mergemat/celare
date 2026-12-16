@@ -20,25 +20,25 @@ import (
 
 // IdentityPreflight runs before an explicit switch. PacketLauncher repeats
 // the check because the saved pairing can change while the old VPN stops.
-func IdentityPreflight(configDir string, owner int) func(node.Node) error {
-	return func(n node.Node) error {
+func IdentityPreflight(configDir string, owner int) func(node.Node, time.Duration) error {
+	return func(n node.Node, validFor time.Duration) error {
 		if n.Protocol != node.Continuity {
 			return nil
 		}
-		return checkServiceIdentity(configDir, n, owner)
+		_, err := servicePairFor(configDir, n, owner, validFor)
+		return err
 	}
-}
-
-func checkServiceIdentity(configDir string, n node.Node, owner int) error {
-	_, err := servicePair(configDir, n, owner)
-	return err
 }
 
 func servicePair(configDir string, n node.Node, owner int) (certPair, error) {
+	return servicePairFor(configDir, n, owner, 0)
+}
+
+func servicePairFor(configDir string, n node.Node, owner int, validFor time.Duration) (certPair, error) {
 	if owner <= 0 || uint64(owner) > math.MaxUint32 || !filepath.IsAbs(configDir) {
 		return certPair{}, errors.New("continuity requires a non-root owner and absolute configuration directory")
 	}
-	return checkedPair(configDir, n, uint32(owner), time.Now())
+	return checkedPairFor(configDir, n, uint32(owner), time.Now(), validFor)
 }
 
 // ContinuityExpiry reports the earlier public certificate deadline to the
@@ -71,13 +71,20 @@ func checkContinuityIdentity(configDir string, n node.Node, owner uint32, now ti
 type certPair struct{ device, gateway [sha256.Size]byte }
 
 func checkedPair(configDir string, n node.Node, owner uint32, now time.Time) (certPair, error) {
+	return checkedPairFor(configDir, n, owner, now, 0)
+}
+
+func checkedPairFor(configDir string, n node.Node, owner uint32, now time.Time, validFor time.Duration) (certPair, error) {
 	var pair certPair
 	err := inspectContinuityIdentity(configDir, n, owner, func(role string, cert *x509.Certificate) error {
 		if now.After(cert.NotAfter) {
-			return fmt.Errorf("Continuity %s certificate has expired. Renew the pairing certificates on the Mac and gateway", role)
+			return fmt.Errorf("Continuity %s certificate has expired. Check both clocks and replace the pairing on the Mac and gateway", role)
 		}
 		if now.Before(cert.NotBefore) {
 			return fmt.Errorf("Continuity %s certificate is not valid yet. Check the clock on the Mac and gateway", role)
+		}
+		if validFor > 0 && !cert.NotAfter.After(now.Add(validFor)) {
+			return fmt.Errorf("Continuity %s certificate expires before the trial can roll back. Replace the pairing on the Mac and gateway first", role)
 		}
 		// A healthy primary can otherwise conceal a broken alternate until
 		// the next handoff. Check both IPs before stopping a working VPN.

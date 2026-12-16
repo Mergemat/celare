@@ -270,6 +270,94 @@ func TestOlderDaemonWarnsAndLeadsWithServiceInstall(t *testing.T) {
 	}
 }
 
+func TestTrialRequiresNamedActiveProfile(t *testing.T) {
+	h := newHarness(t)
+	args := []string{"connect", "--try-from=tokyo", "main/Osaka"}
+	if code, result := h.runJSON(args...); code != 4 || result.Error == nil || result.Error.Code != "trial_unavailable" || h.tun.running != "" {
+		t.Fatalf("trial from a disconnected state: code %d, running %q", code, h.tun.running)
+	}
+	if code, _ := h.runJSON("connect", "tokyo"); code != 0 {
+		t.Fatal("opening current profile")
+	}
+	for _, bad := range [][]string{
+		{"--try-from=tokyo"},
+		{"--try-from=", "main/Osaka"},
+		{"--try-from=other", "main/Osaka"},
+		{"--try-from=tokyo", "tokyo"},
+		{"--try-from=tokyo", "--confirm=0s", "main/Osaka"},
+	} {
+		if code, _ := h.runJSON(append([]string{"connect"}, bad...)...); code == 0 || h.tun.running != "tokyo" {
+			t.Fatalf("invalid trial %q: code %d, running %q", bad, code, h.tun.running)
+		}
+	}
+	code, out := h.runJSON("connect", "--try-from=tokyo", "--dry-run", "main/Osaka")
+	if code != 0 || len(out.Next) != 1 || !strings.Contains(out.Next[0], "--try-from=") || h.tun.running != "tokyo" {
+		t.Fatalf("dry run: %d, next %v, running %q", code, out.Next, h.tun.running)
+	}
+	code, out = h.runJSON(args...)
+	var c daemon.Change
+	if code != 0 || json.Unmarshal(out.Data, &c) != nil || c.State != daemon.Pending || c.Action != daemon.Connect ||
+		c.From == nil || c.From.Node != "tokyo" || c.To == nil || c.To.Node != "main/Osaka" ||
+		c.Deadline == nil || c.Deadline.Sub(c.CreatedAt) < time.Minute || c.Deadline.Sub(c.CreatedAt) >= 61*time.Second {
+		t.Fatalf("timed trial: %d, %+v", code, c)
+	}
+	if code, _ := h.runJSON("revert", c.ID); code != 0 || h.tun.running != "tokyo" {
+		t.Fatal("trial lost its original profile")
+	}
+}
+
+// Exercise the app's exact option order, including the end-of-options
+// marker. The fake daemon probes locally and must keep the previous
+// profile as the rollback target even if a second request arrives.
+func TestMenuTrialRequest(t *testing.T) {
+	h := newHarness(t)
+	if code, _ := h.runJSON("connect", "tokyo"); code != 0 {
+		t.Fatal("starting the original profile")
+	}
+	args := []string{"connect", "--probe", "https://www.gstatic.com/generate_204", "--try-from=tokyo", "--confirm", "60s", "--json", "--", "main/Osaka"}
+	code, raw, _ := h.run(args...)
+	var out envelope
+	var c daemon.Change
+	if code != 0 || json.Unmarshal([]byte(raw), &out) != nil || !out.OK ||
+		json.Unmarshal(out.Data, &c) != nil || c.State != daemon.Pending || c.Deadline == nil ||
+		c.From == nil || c.From.Node != "tokyo" || h.tun.running != "main/Osaka" {
+		t.Fatalf("trial: code=%d, state=%+v", code, c)
+	}
+	if code, _, _ := h.run(args...); code != 4 {
+		t.Fatalf("duplicate trial: exit %d", code)
+	}
+	if code, _ := h.runJSON("confirm", c.ID); code != 0 || h.tun.running != "main/Osaka" {
+		t.Fatal("could not keep the original trial")
+	}
+}
+
+func TestServiceUpdateDefersPendingChange(t *testing.T) {
+	h := newHarnessWithDaemon(t, "0.0.1", nil)
+	if code, _ := h.runJSON("connect", "tokyo"); code != 0 {
+		t.Fatal("opening committed profile")
+	}
+	code, trial := h.runJSON("connect", "main/Osaka", "--confirm", "1m")
+	var c daemon.Change
+	if code != 0 || json.Unmarshal(trial.Data, &c) != nil || c.State != daemon.Pending {
+		t.Fatal("expected provisional switch")
+	}
+	_, status := h.runJSON("status")
+	for _, e := range []envelope{trial, status} {
+		if !slices.Equal(e.Next, []string{"celare confirm " + c.ID, "celare revert " + c.ID}) || len(e.Warnings) == 0 {
+			t.Errorf("while pending: next %q warnings %q", e.Next, e.Warnings)
+		}
+	}
+	if _, out, _ := h.run("nodes", "list"); strings.Contains(out, "celare service install") {
+		t.Error("unrelated command recommended a restart while pending")
+	}
+	if code, _ := h.runJSON("revert", c.ID); code != 0 || h.tun.running != "tokyo" {
+		t.Fatal("previous profile was not restored")
+	}
+	if _, settled := h.runJSON("status"); !slices.Contains(settled.Next, "celare service install") {
+		t.Error("no upgrade advice after rollback")
+	}
+}
+
 func TestNodesListIncludesSubscriptionNodes(t *testing.T) {
 	h := newHarness(t)
 	code, env := h.runJSON("nodes", "list")

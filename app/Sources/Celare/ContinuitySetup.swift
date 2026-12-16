@@ -186,6 +186,9 @@ struct ContinuitySetup: Sendable {
         case "admin_required":
             message = "The Mac core needs administrator approval."
             hint = "Try again and approve the macOS prompt."
+        case "pairing_expired":
+            message = "A pairing certificate has expired."
+            hint = "Check the clocks on the Mac and gateway. If they’re correct, plan a replacement on both machines. Setup can’t renew certificates."
         case "profile_taken":
             message = "This profile name is in use."
             hint = "For this VPS, match the original IPs, Gateway port and Access. Use a new name for a different VPS."

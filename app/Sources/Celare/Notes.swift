@@ -31,8 +31,10 @@ struct PendingBar: View {
     }
 
     private var explanation: String {
-        let back = change.from.map { "goes back to \($0.node)" } ?? "disconnects"
-        return "A trial change from the CLI. Unless you keep it, celare \(back)."
+        if let previous = change.from {
+            return "Returns to \(previous.node) unless you keep this change."
+        }
+        return "Disconnects unless you keep this change."
     }
 
     private func remaining(at now: Date) -> (seconds: Double, fraction: Double) {
