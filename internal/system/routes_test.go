@@ -1,6 +1,7 @@
 package system_test
 
 import (
+	"net"
 	"os/exec"
 	"testing"
 
@@ -19,7 +20,15 @@ func TestDefaultRoutesMatchNetstat(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if diff := cmp.Diff(netconf.ParseDefaultRoutes(string(out)), got); diff != "" {
+	want := netconf.ParseDefaultRoutes(string(out))
+	for i, r := range want {
+		dev, err := net.InterfaceByName(r.Interface)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want[i].Index = dev.Index
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
 		t.Errorf("DefaultRoutes differs from netstat (-netstat +kernel):\n%s", diff)
 	}
 }

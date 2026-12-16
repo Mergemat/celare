@@ -13,6 +13,8 @@ struct LocalWarning: Decodable, Sendable, Hashable {
         case captureCleared = "capture_cleared"
         case reconnecting
         case restarted = "session_restarted"
+        case uplinkMissing = "uplink_missing"
+        case uplinkReturned = "uplink_returned"
         case retriesEnded = "retries_ended"
 
         var message: String {
@@ -24,6 +26,8 @@ struct LocalWarning: Decodable, Sendable, Hashable {
             case .captureCleared: "Network settings restored"
             case .reconnecting: "Reconnecting"
             case .restarted: "Tunnel restarted"
+            case .uplinkMissing: "Network route unavailable"
+            case .uplinkReturned: "Network route restored"
             case .retriesEnded: "Retries ended"
             }
         }

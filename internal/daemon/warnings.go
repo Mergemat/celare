@@ -22,7 +22,7 @@ func (e WarningEvent) Valid() bool {
 	}
 	switch e.Code {
 	case "tun_missing", "tun_down", "routes_missing", "dns_changed", "capture_cleared",
-		"reconnecting", "session_restarted", "retries_ended":
+		"reconnecting", "session_restarted", "retries_ended", "uplink_missing", "uplink_returned":
 		return true
 	}
 	return false

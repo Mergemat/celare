@@ -159,12 +159,26 @@ an empty results list when skipped. Importing a subscription contacts its provid
 in that subscription on import. Use the gauge to measure every saved server.
 These measurements reach each server through your ordinary network.
 
-If the engine exits, Celare shows **Reconnecting** and retries the saved connection.
-Retries back off for up to one minute. Disconnecting cancels them. Moving between
-two Wi-Fi networks can keep the same Mac interface. Celare watches for a changed
-gateway or address family on two consecutive checks, five seconds apart.
-A change that keeps the interface, address family and gateway unchanged can go
-unnoticed. While reconnecting, traffic may use the ordinary network.
+If the engine exits, Celare shows **Reconnecting** and retries the saved
+connection. Disconnecting cancels the retries. The delay grows to one minute.
+If a local route to a Continuity gateway disappears, Celare can retry early
+when it returns. A brief outage between checks can go unnoticed.
+
+When you change Wi-Fi networks, Celare listens for macOS route and address
+changes. It looks for two matching observations before acting on a
+notification. It also checks every five seconds in case it missed a change.
+
+On the same interface Celare tries to keep Continuity running, update the
+routes it owns and check the tunnel and DNS again. If your gateway uses
+only IPv6 and the new Wi-Fi offers only IPv4, the VPN still needs IPv6 to
+come back. Apps allowed to connect directly can use the new IPv4 route
+while the tunnel waits.
+
+If the bound interface changes or the repair fails, Celare can restart the
+tunnel. Traffic may use the ordinary network during a restart. Keeping the
+tunnel open cannot keep every connection alive. A direct TCP connection can
+break when its source address changes. These checks cannot tell if a
+gateway has stopped answering on a route that still exists.
 
 Before reporting a successful connection, Celare checks the tunnel interface,
 both halves of the IPv4 and IPv6 routing tables and its temporary DNS entry.
@@ -179,8 +193,11 @@ If a problem clears, look under **More → Recent Issues** or run
 `celare status --history`. The service keeps up to eight local warning and
 recovery events from the last hour across all profiles. It forgets them on
 restart. **Copy Times and Events** includes UTC timestamps and fixed messages
-only. A restart means the tunnel started again. It does not verify access to
-the internet. The history adds no network requests or log files.
+only. **Network route unavailable** means two checks found no usable local
+default route for the VPN server. **Network route restored** means the route
+returned while the tunnel stayed up. A restart means the tunnel started
+again. Neither event verifies internet access. The history adds no network
+requests or log files.
 
 A trial checks these settings again before **Keep** and on both sides of a
 `--probe` request. Use a final URL that responds without a redirect. An HTTP

@@ -538,6 +538,7 @@ func runDaemon(ctx context.Context, configDir string, owner int, socket string) 
 
 	ctx, cancel := signal.NotifyContext(ctx, syscall.SIGTERM, syscall.SIGINT)
 	defer cancel()
+	tunnel.UplinkHints = system.UplinkHints(ctx)
 	watchTunnel(ctx, d, tunnel, engineExits)
 	stop()
 	// Restore routes and DNS but keep state.json: after a reboot the
@@ -548,21 +549,27 @@ func runDaemon(ctx context.Context, configDir string, owner int, socket string) 
 	return nil
 }
 
-// watchTunnel restarts the tunnel when its engine exits on its own, and
-// when its upstream changes (Wi-Fi to Ethernet, another VPN connecting or
-// disconnecting), since Xray's outbounds are bound to it.
+// watchTunnel recovers failed engines and changed interface bindings.
+// A Continuity session may keep its own sockets on the same interface.
 func watchTunnel(ctx context.Context, d *daemon.Daemon, t *system.Tunnel, engineExits <-chan struct{}) {
 	tick := time.NewTicker(5 * time.Second)
 	defer tick.Stop()
 	var delay restartDelay
 	var previous, recovering *daemon.Spec
 	var retry <-chan time.Time
+	var awaitingRoute bool
 	var observed system.UplinkChange
+	var availability routeHistory
+	hints := t.UplinkHints
+	var settle <-chan time.Time
 	for {
 		// An exit or a failed start leaves a target even after Stop has
 		// detached the session. Keep polling for changes during backoff.
 		target := d.Recovery()
 		if target != nil && target != recovering {
+			// Even an immediate retry ends this engine's observation history.
+			availability = routeHistory{}
+			observed = system.UplinkChange{}
 			d.NoteWarning("reconnecting")
 		} else if target == nil && recovering != nil {
 			// An explicit disconnect or a different profile can also end
@@ -575,7 +582,7 @@ func watchTunnel(ctx context.Context, d *daemon.Daemon, t *system.Tunnel, engine
 		}
 		recovering = target
 		if target == nil {
-			retry = nil
+			retry, awaitingRoute = nil, false
 		} else {
 			if target != previous {
 				previous, delay, retry = target, restartDelay{}, nil
@@ -588,14 +595,28 @@ func watchTunnel(ctx context.Context, d *daemon.Daemon, t *system.Tunnel, engine
 				wait := delay.next(time.Now())
 				log.Printf("restarting the tunnel in %s", wait)
 				retry = time.After(wait)
+				awaitingRoute = wait > time.Second && waitingForRoute(t, target)
 			}
 		}
+		quick := false
 		select {
 		case <-ctx.Done():
 			return
+		case _, ok := <-hints:
+			if !ok {
+				hints = nil // keep the periodic fallback
+			} else if settle == nil {
+				// Coalesce bursts of route and address notifications.
+				settle = time.After(150 * time.Millisecond)
+			}
+			continue
+		case <-settle:
+			quick, settle = true, nil
 		case <-engineExits:
 			continue // recheck the actual engine, ignoring stale notifications
 		case <-retry:
+			// A returning route may have moved this attempt ahead of its timer.
+			delay.last = time.Now()
 			retry = nil
 			if err := d.Restart("recovering the tunnel", func() bool {
 				return ctx.Err() == nil && d.Recovery() == target
@@ -607,34 +628,112 @@ func watchTunnel(ctx context.Context, d *daemon.Daemon, t *system.Tunnel, engine
 		}
 		current := d.Current()
 		if current == nil {
+			availability = routeHistory{}
 			observed = system.UplinkChange{}
+			// Interrupt a long backoff only after a previously missing
+			// route returns. Our own cleanup hints never suffice.
+			if target != nil && delay.wait > time.Second && d.Recovery() == target {
+				if !awaitingRoute {
+					// A route may disappear during server backoff. Only arm a
+					// late wake on a periodic check so flapping notifications
+					// cannot turn an unavailable server into a rapid retry loop.
+					if !quick {
+						awaitingRoute = waitingForRoute(t, target)
+					}
+				} else if _, _, err := t.ResolveUpstream(target.Node, ""); err == nil {
+					retry, awaitingRoute = time.After(0), false
+				}
+			}
 			continue
 		}
-		if warning, changed := t.PollCapture(); changed {
-			if warning == "" {
-				d.NoteWarning("capture_cleared")
-			} else {
-				d.NoteWarning(string(warning))
+		if quick && current.Node.Protocol != node.Continuity {
+			continue
+		}
+		if !quick {
+			if warning, changed := t.PollCapture(); changed {
+				if warning == "" {
+					d.NoteWarning("capture_cleared")
+				} else {
+					d.NoteWarning(string(warning))
+				}
+			}
+			// Never let a periodic tick shorten the confirmation interval.
+			if settle != nil && current.Node.Protocol == node.Continuity {
+				continue
 			}
 		}
-		change := t.UplinkChange(current.Node)
-		if !change.Ready(observed) {
+		change, route := t.PollUplink(current.Node)
+		if d.Current() != current {
+			continue
+		}
+		confirm := availability.observe(d, current, route)
+		// A brief switch of physical interfaces is common during wake.
+		// Confirm it on the fast path without delaying legacy polling.
+		fast := hints != nil && current.Node.Protocol == node.Continuity
+		if !change.Ready(observed) || fast && observed != change {
 			observed = change
+			if fast && (confirm || change != (system.UplinkChange{})) {
+				settle = time.After(350 * time.Millisecond)
+			}
 			continue
 		}
 		observed = system.UplinkChange{}
-		if err := d.RestartObserved("upstream route changed", func() bool {
+		if err := d.RestartObserved(ctx, "upstream route changed", func() bool {
 			// The route or session can change while waiting for another operation.
 			return ctx.Err() == nil && d.Current() == current && t.UplinkChange(current.Node) == change
+		}, func() bool {
+			// A direct-only repair cannot restart an unreachable gateway.
+			return t.RepairUplink(current.Node, change) || route == system.RouteMissing
 		}, func() {
 			// A successful handoff can begin and end in this single call.
 			// Keep this separate from the retry timer's previous target.
 			recovering = current
+			availability = routeHistory{}
 			d.NoteWarning("reconnecting")
 		}); err != nil && !errors.Is(err, context.Canceled) {
 			log.Print("restart after network change failed, check celare status")
 		}
 	}
+}
+
+// Keep route loss separate from a missing tunnel route. While Wi-Fi is
+// down the tunnel, DNS and its split routes can still be intact.
+type routeHistory struct {
+	session *daemon.Spec
+	last    system.RouteStatus
+	missing bool
+}
+
+func (h *routeHistory) observe(d *daemon.Daemon, session *daemon.Spec, status system.RouteStatus) bool {
+	if h.session != session {
+		*h = routeHistory{session: session}
+	}
+	previous := h.last
+	h.last = status
+	missing := status == system.RouteMissing
+	if status == system.RouteUnknown || missing == h.missing {
+		return false
+	}
+	if previous != status {
+		return true
+	}
+	h.missing = missing
+	if h.missing {
+		d.NoteWarning("uplink_missing")
+	} else {
+		d.NoteWarning("uplink_returned")
+	}
+	return false
+}
+
+// Only a literal, pinned Continuity endpoint can wake a detached
+// session. A failed route read or a slow server leaves backoff intact.
+func waitingForRoute(t *system.Tunnel, target *daemon.Spec) bool {
+	if target.Node.Protocol != node.Continuity || t.Interface() != "" {
+		return false
+	}
+	_, _, err := t.ResolveUpstream(target.Node, "")
+	return errors.Is(err, system.ErrNoDefaultRoute) || errors.Is(err, system.ErrNoIPv4Route) || errors.Is(err, system.ErrNoIPv6Route)
 }
 
 // restartDelay spaces out restarts of an engine that keeps exiting: the

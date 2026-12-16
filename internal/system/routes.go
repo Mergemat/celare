@@ -52,7 +52,7 @@ func DefaultRoutes() ([]netconf.Route, error) {
 		if err != nil {
 			continue
 		}
-		r := netconf.Route{Interface: ifi.Name, IPv6: ipv6, Scoped: rm.Flags&unix.RTF_IFSCOPE != 0}
+		r := netconf.Route{Index: rm.Index, Interface: ifi.Name, IPv6: ipv6, Scoped: rm.Flags&unix.RTF_IFSCOPE != 0}
 		switch gw := rm.Addrs[unix.RTAX_GATEWAY].(type) {
 		case *route.Inet4Addr:
 			r.Gateway = net.IP(gw.IP[:]).String()

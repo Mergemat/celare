@@ -37,6 +37,7 @@ type PacketEngine interface {
 }
 
 type PacketPlan struct {
+	interfaceIndex      int
 	Node                node.Node
 	Interface, Tun, DNS string
 	routing             []byte
@@ -92,7 +93,7 @@ func packetPlan(s daemon.Spec, n node.Node, sess *session) (PacketPlan, error) {
 	if err != nil {
 		return PacketPlan{}, err
 	}
-	plan := PacketPlan{Node: n, Interface: sess.Interface, Tun: sess.Tun, DNS: ip}
+	plan := PacketPlan{Node: n, Interface: sess.Interface, interfaceIndex: sess.uplink.Index, Tun: sess.Tun, DNS: ip}
 	if s.Default == config.Proxy && len(s.Rules) == 0 {
 		return plan, nil
 	}

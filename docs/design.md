@@ -105,8 +105,10 @@ Exit codes: `0` ok · `1` error · `2` usage · `3` daemon unreachable · `4` co
 celare's own connection to its server leaves by the system's current route
 out. With another VPN such as V2Box connected, that is the other VPN's
 tunnel, so traffic goes apps → celare → V2Box → celare's server. When the
-route out changes (Wi-Fi to Ethernet, a VPN connecting or disconnecting),
-celare restarts its tunnel on the new path.
+outgoing interface changes (Wi-Fi to Ethernet, a VPN connecting or
+disconnecting), celare normally restarts its tunnel on the new path.
+For a gateway change on the same interface, [Continuity](continuity.md)
+can keep the current tunnel and update its routes in place.
 
 ## Daemon API
 

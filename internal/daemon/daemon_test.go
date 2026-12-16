@@ -260,6 +260,35 @@ func TestEventsAfterACursor(t *testing.T) {
 	}
 }
 
+func TestRepairCannotRestartExpiredRequest(t *testing.T) {
+	for _, mode := range []string{"cancel", "deadline"} {
+		t.Run(mode, func(t *testing.T) {
+			d, tun, clock := newDaemon(t)
+			connect(t, d, daemon.Request{Action: daemon.Connect, Spec: spec("original")})
+			connect(t, d, daemon.Request{Action: daemon.Connect, Spec: spec("trial"), ConfirmWithin: time.Second})
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			repair := func() bool {
+				if mode == "cancel" {
+					cancel()
+				} else {
+					clock.now = clock.now.Add(time.Second)
+				}
+				return false
+			}
+			if err := d.RestartObserved(ctx, "upstream change", func() bool { return true }, repair, func() {
+				t.Error("restarted an expired trial")
+			}); err != nil {
+				t.Fatal(err)
+			}
+			clock.fireAll()
+			if tun.Running() != "original" {
+				t.Fatal("lost automatic rollback")
+			}
+		})
+	}
+}
+
 func TestRestartStartsTheRunningSpecAgain(t *testing.T) {
 	d, tun, _ := newDaemon(t)
 	connect(t, d, daemon.Request{Action: daemon.Connect, Spec: spec("tokyo")})

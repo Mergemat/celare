@@ -22,6 +22,9 @@ const LegacyTunnelDNS = "198.18.0.53"
 
 // Route is one default route.
 type Route struct {
+	// Index identifies the bound interface even when its name is reused.
+	// Zero means this observation has no kernel identity.
+	Index     int
 	Gateway   string
 	Interface string
 	IPv6      bool
@@ -73,11 +76,14 @@ func isTunnel(iface string) bool {
 	return false
 }
 
+// IsPhysical excludes VPN and virtual tunnel devices.
+func IsPhysical(iface string) bool { return iface != "" && !isTunnel(iface) }
+
 // PhysicalDefault returns the default route through real hardware, even
 // when a VPN has put its own default route first.
 func PhysicalDefault(routes []Route) (Route, bool) {
 	for _, r := range routes {
-		if !isTunnel(r.Interface) && !strings.HasPrefix(r.Gateway, "link#") {
+		if IsPhysical(r.Interface) && !strings.HasPrefix(r.Gateway, "link#") {
 			return r, true
 		}
 	}

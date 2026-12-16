@@ -59,7 +59,7 @@ func (t *Tunnel) prepare(s daemon.Spec, launch func(PacketPlan) (*preparedRouted
 	if err != nil {
 		return nil, err
 	}
-	plan, err := packetPlan(s, n, &session{Tun: netconf.FreeTunName(ifaces), Interface: up.Interface})
+	plan, err := packetPlan(s, n, &session{Tun: netconf.FreeTunName(ifaces), Interface: up.Interface, uplink: up})
 	if err != nil || len(plan.routing) == 0 {
 		return nil, err
 	}
@@ -77,7 +77,7 @@ func (t *Tunnel) prepare(s daemon.Spec, launch func(PacketPlan) (*preparedRouted
 		p.discard()
 		return nil, err
 	}
-	if current.Address != n.Address || current.Packet.Alternate != n.Packet.Alternate || route.Interface != up.Interface || route.Gateway != up.Gateway {
+	if current.Address != n.Address || current.Packet.Alternate != n.Packet.Alternate || routeIdentity(route) != routeIdentity(up) {
 		p.discard()
 		return nil, errUplinkChanged
 	}
@@ -91,7 +91,7 @@ func (t *Tunnel) prepare(s daemon.Spec, launch func(PacketPlan) (*preparedRouted
 			// Release any unclaimed resources before an ordinary rollback.
 			defer p.discard()
 			return t.start(s, func(actual PacketPlan) (PacketEngine, error) {
-				if !maps.Equal(want, actual.coreConfig("")) {
+				if up.Index != actual.interfaceIndex || !maps.Equal(want, actual.coreConfig("")) {
 					return nil, errUplinkChanged
 				}
 				return p.attach(actual)

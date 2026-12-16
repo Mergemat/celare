@@ -27,6 +27,19 @@ struct LocalWarningTests {
         """)
     }
 
+    @Test func routeChangesStayDistinctFromTunnelRestarts() throws {
+        let result = try status("""
+        [{"code":"uplink_missing","time":"2026-10-21T00:01:02Z"},
+         {"code":"uplink_returned","time":"2026-10-21T00:01:08Z"}]
+        """)
+        let events = try #require(result.system?.recentWarnings)
+        #expect(events.allSatisfy { $0.code.captureWarning == nil })
+        #expect(LocalWarning.report(events) == """
+        2026-10-21T00:01:02Z Network route unavailable
+        2026-10-21T00:01:08Z Network route restored
+        """)
+    }
+
     @Test func optionalDiagnosticsCannotHideStatus() throws {
         for value in ["null", "{}", "[]", #"[{"time":"malformed","code":"reconnecting"}]"#] {
             let result = try status(value)

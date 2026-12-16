@@ -10,12 +10,15 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Mergemat/celare/internal/netconf"
 	"golang.org/x/net/route"
 	"golang.org/x/sys/unix"
 )
 
 // RouteSpec describes a route independently of the routing socket protocol.
 type RouteSpec struct {
+	// Record the actual device for scoped defaults, including recovery.
+	Index     int          `json:"index,omitempty"`
 	Prefix    netip.Prefix `json:"prefix"`
 	Interface string       `json:"interface"`
 	Gateway   string       `json:"gateway,omitempty"`
@@ -91,6 +94,23 @@ func ChangeRoute(add bool, spec RouteSpec) error {
 			}
 		}
 		return err
+	}
+	if spec.Index > 0 && spec.Index != ifi.Index {
+		if !add {
+			return nil // macOS already detached the original device
+		}
+		return errors.New("uplink changed during route installation")
+	}
+	if !add && spec.Scoped && spec.Index > 0 {
+		// A managed route can vanish on wake. An identically named
+		// replacement with a new gateway is not ours to remove.
+		routes, err := DefaultRoutes()
+		if err != nil {
+			return err
+		}
+		if !slices.ContainsFunc(routes, func(r netconf.Route) bool { return ownsScope(spec, r) }) {
+			return nil
+		}
 	}
 	m, err := routeMessage(add, spec, ifi.Index)
 	if err != nil {

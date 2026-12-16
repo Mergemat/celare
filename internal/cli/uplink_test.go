@@ -230,10 +230,19 @@ func TestWatchContinuityAcrossAddressFamilies(t *testing.T) {
 				case "single family":
 					ours := netconf.Route{Interface: tunnel.TunName(), IPv6: true, Gateway: "fe80::1"}
 					poll(1, ours, ethernet)
+					assertWarnings(t, d)
+					sample.Store(&routeReading{err: errors.New("snapshot unavailable")})
+					wait(1)
 					poll(1, ours, ethernet)
+					assertWarnings(t, d)
+					poll(1, ours, ethernet)
+					assertWarnings(t, d, "uplink_missing")
 					poll(1, netconf.Route{Interface: "utun1", IPv6: true, Gateway: "link#99"})
 					poll(1, netconf.Route{Interface: "utun1", IPv6: true, Gateway: "link#99"})
 					poll(1, a)
+					assertWarnings(t, d, "uplink_missing")
+					poll(1, a)
+					assertWarnings(t, d, "uplink_missing", "uplink_returned")
 				case "dual hostname":
 					if tunnel.ServerAddress() != "192.0.2.10" {
 						t.Fatal("unexpected dual-stack preference")
@@ -253,6 +262,12 @@ func TestWatchContinuityAcrossAddressFamilies(t *testing.T) {
 					}
 					assertWarnings(t, d, "reconnecting", "session_restarted", "reconnecting", "session_restarted")
 				case "hostname":
+					poll(1)
+					poll(1)
+					assertWarnings(t, d, "uplink_missing")
+					poll(1, v4)
+					poll(1, v4)
+					assertWarnings(t, d, "uplink_missing", "uplink_returned")
 					poll(1, a)
 					poll(1, a)
 					poll(1, b, v4)

@@ -53,6 +53,8 @@ type Tunnel struct {
 	ChangeRoute    func(add bool, route RouteSpec) error
 	SetDNS         func(enabled bool) error
 	InspectCapture func(tun string) CaptureWarning
+	// UplinkHints only wakes the watcher. It still reads the route table.
+	UplinkHints <-chan struct{}
 	// Logf, if set, gets a line per start and stop saying where the time
 	// went.
 	Logf func(format string, args ...any)
@@ -443,7 +445,7 @@ func MissingScopedDefaults(routes []netconf.Route, iface string) []RouteSpec {
 		if i < 0 {
 			continue
 		}
-		spec := RouteSpec{Prefix: netip.MustParsePrefix("0.0.0.0/0"), Interface: iface, Scoped: true}
+		spec := RouteSpec{Index: routes[i].Index, Prefix: netip.MustParsePrefix("0.0.0.0/0"), Interface: iface, Scoped: true}
 		if ipv6 {
 			spec.Prefix = netip.MustParsePrefix("::/0")
 		}

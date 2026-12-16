@@ -572,18 +572,26 @@ func (d *Daemon) Revert(id string) (Change, error) {
 // Restart reuses the exact requested spec. Recheck the caller's observation
 // under op so a late retry cannot undo a disconnect, switch or rollback.
 func (d *Daemon) Restart(reason string, needed func() bool) error {
-	return d.RestartObserved(reason, needed, nil)
+	return d.RestartObserved(context.Background(), reason, needed, nil, nil)
 }
 
-// RestartObserved calls starting only after all checks pass and before
-// detaching the current session. Like needed, it runs under op.
-func (d *Daemon) RestartObserved(reason string, needed func() bool, starting func()) error {
+// RestartObserved lets a guarded route repair keep the current session.
+// All callbacks run under op. starting runs only before an actual restart.
+func (d *Daemon) RestartObserved(ctx context.Context, reason string, needed, keep func() bool, starting func()) error {
 	d.op.Lock()
 	defer d.op.Unlock()
 	d.mu.Lock()
 	target, pending := d.requestedLocked(), d.pending
 	d.mu.Unlock()
-	if target == nil || !needed() || pending != nil && !d.clock.Now().Before(*pending.Deadline) {
+	expired := func() bool {
+		return ctx.Err() != nil || pending != nil && !d.clock.Now().Before(*pending.Deadline)
+	}
+	if target == nil || !needed() || expired() {
+		return nil
+	}
+	// Route acknowledgements can outlast a pending trial. Let its
+	// scheduled rollback or service shutdown own the next transition.
+	if keep != nil && (keep() || expired()) {
 		return nil
 	}
 	if starting != nil {
