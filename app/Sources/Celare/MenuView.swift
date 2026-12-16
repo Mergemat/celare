@@ -15,8 +15,29 @@ struct MenuView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            hero.padding(.bottom, 14)
-            action
+            HStack(spacing: 5) {
+                CelareLogo().frame(width: 26, height: 26)
+                Text("celare").font(.system(size: 19, weight: .bold)).tracking(-0.75)
+                Spacer(minLength: 8)
+                if model.phase == .ready {
+                    status.lineLimit(1)
+                }
+            }
+            .padding(.bottom, 15)
+            HStack(spacing: 10) {
+                hero.frame(maxWidth: .infinity, alignment: .leading)
+                if model.phase == .needsNodes || model.phase == .needsService, let agent = Artwork.agent {
+                    Image(nsImage: agent).resizable().scaledToFit()
+                        .frame(width: 70, height: 65)
+                        .accessibilityHidden(true)
+                }
+            }
+            VStack(spacing: 0) { action }.padding(.top, 13)
+            if (model.phase == .ready || model.phase == .needsNodes) && model.serviceOutdated {
+                quietNote("The background service is out of date.", action: "Update") {
+                    Task { await model.installService() }
+                }
+            }
             if let removal = model.removal {
                 RemovalNote(removal: removal, model: model).padding(.top, 10)
             }
@@ -24,12 +45,19 @@ struct MenuView: View {
                 ErrorNote(failure: error) { model.error = nil }.padding(.top, 10)
             }
             if model.phase == .ready {
-                nodes.padding(.top, 14)
+                Palette.line.frame(height: 1).padding(.top, 14)
+                nodes.padding(.top, 9)
+                Palette.line.frame(height: 1).padding(.top, 10)
             }
-            footer.padding(.top, 10)
+            footer.padding(.top, 7)
         }
-        .padding(14)
-        .frame(width: 300)
+        .padding(.horizontal, 17)
+        .padding(.top, 15)
+        .padding(.bottom, 10)
+        .frame(width: 334)
+        .foregroundStyle(Palette.ink)
+        .tint(Palette.blue)
+        .background(Palette.paper)
         .fixedSize(horizontal: false, vertical: true)
         // Height changes are instant: the window can't animate in step
         // with SwiftUI, so an animated change would show as a flicker.
@@ -76,11 +104,11 @@ struct MenuView: View {
                 Text(" ").font(.system(size: 17, weight: .semibold))
                 Text(" ").font(.system(size: 11.5))
             case .needsService:
-                title("Set up celare")
-                caption("A background service creates the tunnel and sets routes and DNS. Installing it asks for your password once.")
+                title("Set up Celare")
+                caption("Allow the background service to manage your VPN and DNS. macOS will ask for approval.")
             case .needsNodes:
-                title("Add your first node")
-                caption("Pair your Linux VPS, or paste a subscription URL or share link.")
+                title("Add your first VPN")
+                caption("Pair your Linux VPS or paste a link from your provider.")
             case .broken(let f):
                 title("celare can't run")
                 caption(f.message + (f.hint.map { ". " + $0 } ?? "")).textSelection(.enabled)
@@ -89,7 +117,14 @@ struct MenuView: View {
                 let name = shownNode
                 let node = model.nodes.first { $0.name == name }
                 if let name {
-                    title(node?.shortName ?? name).lineLimit(1)
+                    HStack(alignment: .firstTextBaseline) {
+                        title(node?.shortName ?? name).lineLimit(1).help(name)
+                        Spacer(minLength: 5)
+                        if let test = model.latency[name], test.ok, let ms = test.latencyMs {
+                            Text("\(ms) ms").font(.mono).foregroundStyle(Palette.muted).fixedSize()
+                                .accessibilityLabel("\(ms) milliseconds")
+                        }
+                    }
                 } else if model.needsNodeChoice {
                     title("Choose a node below")
                 } else if model.nodes.contains(where: { $0.fullTunnel == true }) {
@@ -97,7 +132,6 @@ struct MenuView: View {
                 } else {
                     title("First available node")
                 }
-                status
                 if model.needsNodeChoice || node?.fullTunnel == true {
                     caption(NodeView.fullTunnelHelp)
                 }
@@ -118,24 +152,23 @@ struct MenuView: View {
             Circle().fill(stateColor).frame(width: 6, height: 6)
             if stateLabel == "Connected", let t = model.tunnel {
                 TimelineView(.periodic(from: .now, by: 15)) { context in
-                    let ms = t.node.flatMap { model.latency[$0] }.flatMap { $0.ok ? $0.latencyMs : nil }
-                    Text("Connected " + Self.duration(from: t.since, to: context.date) + (ms.map { " · \($0) ms" } ?? ""))
+                    Text("Connected " + Self.duration(from: t.since, to: context.date))
                 }
                 .help(t.system?.interface.map { "Leaves through \($0)" } ?? "")
             } else {
                 Text(stateLabel)
             }
         }
-        .font(.system(size: 11.5))
-        .foregroundStyle(.secondary)
+        .font(.system(size: 12))
+        .foregroundStyle(Palette.muted)
     }
 
     private func title(_ text: String) -> some View {
-        Text(text).font(.system(size: 17, weight: .semibold))
+        Text(text).font(.system(size: 21, weight: .bold)).tracking(-0.55)
     }
 
     private func caption(_ text: String) -> some View {
-        Text(text).font(.system(size: 11.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        Text(text).font(.system(size: 12)).foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true)
     }
 
     /// "just now", "for 4 min", "for 2 h 5 min".
@@ -149,7 +182,7 @@ struct MenuView: View {
         return "for " + (f.string(from: seconds) ?? "")
     }
 
-    // MARK: the one loud control
+    // MARK: Connection and setup
 
     @ViewBuilder
     private var action: some View {
@@ -165,31 +198,31 @@ struct MenuView: View {
             continuityButton.padding(.bottom, 12)
             addField(prominent: true)
         case .ready:
-            if model.connecting != nil {
-                // The status line says what's happening.
-                Button {} label: { Spinner(size: .small).tint(.white) }
-                    .buttonStyle(PrimaryBarStyle())
-                    .allowsHitTesting(false)
-            } else if let pending = model.tunnel?.pending {
+            if let pending = model.tunnel?.pending {
                 PendingBar(change: pending, model: model)
+            } else {
+                connectionButton
+            }
+        }
+    }
+
+    private var connectionButton: some View {
+        Group {
+            if model.connecting != nil {
+                Button {} label: { Spinner(size: .small).tint(Palette.paper).frame(width: 68) }
+                    .allowsHitTesting(false)
+                    .accessibilityLabel("Connecting")
             } else if isUp {
                 Button { Task { await model.disconnect() } } label: { Label("Disconnect", systemImage: "power") }
-                    .buttonStyle(PrimaryBarStyle())
                     .disabled(model.busy != nil)
             } else if model.waitingForNode {
                 Button { model.waitingForNode = false } label: { Label("Cancel", systemImage: "xmark") }
-                    .buttonStyle(PrimaryBarStyle())
             } else {
                 Button { Task { await model.connect() } } label: { Label("Connect", systemImage: "power") }
-                    .buttonStyle(PrimaryBarStyle())
                     .disabled(model.busy != nil || model.needsNodeChoice)
             }
-            if model.serviceOutdated {
-                quietNote("The background service is older than this app.", action: "Update") {
-                    Task { await model.installService() }
-                }
-            }
         }
+        .buttonStyle(PrimaryBarStyle(height: 37))
     }
 
     private func showContinuity() {
@@ -202,10 +235,10 @@ struct MenuView: View {
     private var continuityButton: some View {
         Button(action: showContinuity) {
             HStack(spacing: 7) {
-                Image(systemName: "server.rack").foregroundStyle(Palette.blueDot)
+                Image(systemName: "server.rack").foregroundStyle(Palette.blue)
                 Text("Set up Continuity…")
                 Spacer()
-                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+                Image(systemName: "arrow.up.right").font(.caption.weight(.semibold)).foregroundStyle(Palette.blue)
             }
         }
         .buttonStyle(RaisedButtonStyle())
@@ -215,11 +248,17 @@ struct MenuView: View {
     private func addField(prominent: Bool) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 4) {
-                TextField("Subscription URL or share link", text: $input)
-                    .textFieldStyle(.plain)
-                    .font(.mono)
-                    .focused($fieldFocused)
-                    .onSubmit(submit)
+                if live {
+                    TextField("Subscription URL or share link", text: $input)
+                        .textFieldStyle(.plain)
+                        .font(.mono)
+                        .focused($fieldFocused)
+                        .onSubmit(submit)
+                } else {
+                    // ImageRenderer can't draw AppKit's field editor.
+                    Text("Subscription URL or share link").font(.mono).foregroundStyle(Palette.muted)
+                    Spacer(minLength: 4)
+                }
                 if input.isEmpty {
                     Button(action: pasteFromClipboard) { Image(systemName: "doc.on.clipboard") }
                         .buttonStyle(.plain)
@@ -233,12 +272,14 @@ struct MenuView: View {
                 }
             }
             .padding(.horizontal, 9)
-            .frame(height: 28)
-            .background(RoundedRectangle(cornerRadius: 7).fill(Color.primary.opacity(0.06)))
-            .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Color.primary.opacity(fieldFocused ? 0.25 : 0.1), lineWidth: 0.5))
-            Text(addCaption)
-                .font(.system(size: 10.5)).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            .frame(height: 32)
+            .background(RoundedRectangle(cornerRadius: 8).fill(Palette.paper))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(fieldFocused ? Palette.blue : Palette.line, lineWidth: 1))
+            if !input.isEmpty {
+                Text(addCaption)
+                    .font(.system(size: 11)).foregroundStyle(Palette.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if prominent {
                 Button(action: submit) { Label(addTitle, systemImage: "plus") }
                     .buttonStyle(PrimaryBarStyle())
@@ -268,7 +309,7 @@ struct MenuView: View {
             let scheme = String(link.prefix { $0 != ":" })
             return "One \(Names.protocol(scheme == "hy2" ? "hysteria2" : scheme)) node."
         }
-        return "https:// from your panel, or vless://, vmess://, trojan://, ss://, hysteria2://, masque://, wireguard://, localsocks://, continuity://"
+        return "Paste a complete subscription URL or VPN share link."
     }
 
     private var addTitle: String {
@@ -344,8 +385,13 @@ struct MenuView: View {
     private var search: some View {
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass").font(.system(size: 10.5, weight: .medium)).foregroundStyle(.tertiary)
-            TextField("Filter \(model.nodes.count) nodes", text: $filter)
-                .textFieldStyle(.plain).font(.system(size: 11.5))
+            if live {
+                TextField("Filter \(model.nodes.count) nodes", text: $filter)
+                    .textFieldStyle(.plain).font(.system(size: 11.5))
+            } else {
+                Text("Filter \(model.nodes.count) nodes").font(.system(size: 11.5)).foregroundStyle(Palette.muted)
+                Spacer(minLength: 4)
+            }
             if !filter.isEmpty {
                 Button { filter = "" } label: { Image(systemName: "xmark.circle.fill") }
                     .buttonStyle(.plain).foregroundStyle(.tertiary)
@@ -438,6 +484,7 @@ struct MenuView: View {
                 .menuIndicator(.hidden)
                 .fixedSize()
                 .onHover { hint = $0 ? "More" : nil }
+                .accessibilityLabel("More options")
             } else {
                 // ImageRenderer can't draw an AppKit menu; show its icon.
                 footerGlyph("ellipsis").padding(.horizontal, 7).padding(.vertical, 5)
@@ -451,7 +498,7 @@ struct MenuView: View {
     private func footerGlyph(_ symbol: String) -> some View {
         Image(systemName: symbol)
             .font(.system(size: 12, weight: .medium))
-            .foregroundStyle(.secondary)
+            .foregroundStyle(Palette.muted)
             .frame(width: 16, height: 16)
     }
 
@@ -465,6 +512,8 @@ struct MenuView: View {
             }
         }
         .buttonStyle(HoverRaiseStyle(horizontal: 7, vertical: 5))
+        .help(help)
+        .accessibilityLabel(help)
         .onHover { hint = $0 ? help : nil }
     }
 }

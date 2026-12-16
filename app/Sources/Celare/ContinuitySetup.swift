@@ -163,7 +163,7 @@ struct ContinuitySetup: Sendable {
             hint = "Choose another name or review the existing profile in Celare."
         case "service_outdated":
             message = "Celare’s background service needs an update."
-            hint = "When a brief interruption is safe, choose Update background service in Celare, then try again."
+            hint = "When a brief interruption is safe, click Update in the Celare menu, then try again."
         case "config_invalid":
             message = "Celare couldn’t use the current configuration."
             hint = "Review your profiles and routing settings in Celare."

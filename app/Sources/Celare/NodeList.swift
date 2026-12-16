@@ -11,13 +11,13 @@ struct GroupHeader: View {
         HStack(spacing: 6) {
             Text(group.subscription ?? "")
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Palette.muted)
                 .lineLimit(1)
             Spacer(minLength: 4)
             if let usage = subscription?.usage {
                 Text(Self.usage(usage, now: .now))
                     .font(.system(size: 10.5))
-                    .foregroundStyle(Self.runningOut(usage, now: .now) ? AnyShapeStyle(Color.orange) : AnyShapeStyle(.tertiary))
+                    .foregroundStyle(Self.runningOut(usage, now: .now) ? Color.orange : Palette.muted)
                     .lineLimit(1)
             }
         }
@@ -85,13 +85,12 @@ struct NodeRow: View {
     var body: some View {
         Button { Task { await model.choose(node.name) } } label: {
             HStack(spacing: 8) {
-                leading.frame(width: 8, height: 8)
+                leading.frame(width: 12, height: 12)
                 // Under its subscription's heading, so the prefix goes.
-                Text(node.shortName).font(.system(size: 12.5, weight: .medium)).lineLimit(1)
-                    // A node that didn't answer is one to skip, not an error.
-                    .foregroundStyle(result?.ok == false ? AnyShapeStyle(.tertiary) : AnyShapeStyle(.primary))
+                Text(node.shortName).font(.system(size: 13, weight: chosen ? .semibold : .medium)).lineLimit(1)
+                    .foregroundStyle(chosen ? Palette.blue : result?.ok == false ? Palette.muted : Palette.ink)
                 if node.fullTunnel == true {
-                    Text("Full tunnel").font(.system(size: 10.5, weight: .medium)).foregroundStyle(.secondary).fixedSize()
+                    Text("Full tunnel").font(.system(size: 10.5, weight: .medium)).foregroundStyle(Palette.muted).fixedSize()
                 }
                 Spacer(minLength: 6)
                 trailing
@@ -99,7 +98,9 @@ struct NodeRow: View {
             // Fixed, so swapping what's on the right never moves a row.
             .frame(maxWidth: .infinity, minHeight: 16, maxHeight: 16, alignment: .leading)
         }
-        .buttonStyle(HoverRaiseStyle(radius: 7, horizontal: 8, vertical: 6))
+        .buttonStyle(HoverRaiseStyle(radius: 9, horizontal: 8, vertical: 7, selected: chosen))
+        .accessibilityAddTraits(chosen ? .isSelected : [])
+        .accessibilityHint(node.fullTunnel == true ? NodeView.fullTunnelHelp : "Select this VPN")
         .help(tooltip)
         .contextMenu {
             Button(chosen && connected ? "Reconnect" : "Connect") { Task { await model.connect(node.name) } }
@@ -126,9 +127,13 @@ struct NodeRow: View {
     private var leading: some View {
         if connecting {
             Spinner().scaleEffect(0.7)
+        } else if chosen {
+            Image(systemName: connected ? "checkmark.circle.fill" : "checkmark")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Palette.blue)
+                .accessibilityHidden(true)
         } else {
-            Circle().fill(chosen ? (connected ? Palette.blueDot : Color.secondary.opacity(0.5)) : Color.clear)
-                .frame(width: 6, height: 6)
+            Color.clear
         }
     }
 
@@ -138,9 +143,9 @@ struct NodeRow: View {
         if model.downloading == node.name {
             Text("Testing…").font(.mono).foregroundStyle(.secondary)
         } else if let result {
-            Text(result.ok ? "\(result.latencyMs ?? 0) ms" : "no answer")
+            Text(result.ok ? "\(result.latencyMs ?? 0) ms" : "No reply")
                 .font(.mono)
-                .foregroundStyle(!result.ok ? AnyShapeStyle(.tertiary) : fastest ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
+                .foregroundStyle(chosen && result.ok ? Palette.blue : fastest ? Palette.ink : Palette.muted)
                 // Last time's figure, faded while it's measured again.
                 .opacity(testing ? 0.4 : 1)
         } else if testing {

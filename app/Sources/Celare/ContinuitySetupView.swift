@@ -21,6 +21,8 @@ final class ContinuitySetupWindow: NSObject, NSWindowDelegate {
                                   styleMask: [.titled, .closable, .miniaturizable],
                                   backing: .buffered, defer: false)
             window.title = "Set up Continuity"
+            window.titlebarAppearsTransparent = true
+            window.backgroundColor = NSColor(Palette.paper)
             window.isReleasedWhenClosed = false
             window.isRestorable = false
             window.delegate = self
@@ -156,13 +158,13 @@ struct ContinuitySetupView: View {
     private enum Field { case target, name, port }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        VStack(alignment: .leading, spacing: 20) {
             switch pairing.stage {
             case .paired, .terminal:
                 result
             case .editing, .working, .failed:
                 header
-                VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 16) {
                     fields
                     advanced
                     requirements
@@ -174,9 +176,13 @@ struct ContinuitySetupView: View {
                 actions
             }
         }
-        .padding(22)
-        .frame(width: 466)
+        .padding(.horizontal, 26)
+        .padding(.vertical, 22)
+        .frame(width: 478)
         .fixedSize(horizontal: false, vertical: true)
+        .foregroundStyle(Palette.ink, Palette.muted)
+        .background(Palette.paper)
+        .tint(Palette.blue)
         .onAppear { focused = .target }
         .onChange(of: pairing.stage) { _, stage in
             guard case .failed(let error) = stage else { return }
@@ -191,42 +197,69 @@ struct ContinuitySetupView: View {
             Button("Keep Going", role: .cancel) {}
             Button("Stop Setup", role: .destructive) { pairing.stop() }
         } message: {
-            Text("Anything already installed on this Mac or your VPS will stay in place.")
+            Text("Components already installed on this Mac or your VPS will stay in place.")
         }
     }
 
+    private func headline(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 23, weight: .bold))
+            .tracking(-0.7)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityAddTraits(.isHeader)
+    }
+
     private var header: some View {
-        HStack(spacing: 14) {
-            MarkView()
-                .foregroundStyle(.white)
-                .frame(width: 29, height: 29)
-                .frame(width: 46, height: 46)
-                .background(ConvexSurface(blue: true, pressed: false, radius: 11))
+        HStack(spacing: 15) {
+            CelareLogo()
+                .frame(width: 44, height: 44)
                 .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Pair this Mac with your VPS").font(.system(size: 17, weight: .semibold))
-                detail("Celare installs a gateway over SSH and tests the new profile without switching your VPN.")
+            VStack(alignment: .leading, spacing: 5) {
+                headline("Pair this Mac with your VPS")
+                detail("Celare installs the gateway over SSH, then tests it without switching your VPN.")
             }
         }
+    }
+
+    private func input(_ label: String, prompt: String, text: Binding<String>, field: Field) -> some View {
+        let border = RoundedRectangle(cornerRadius: 9, style: .continuous)
+        return TextField("", text: text)
+            .labelsHidden()
+            .textFieldStyle(.plain)
+            .font(.system(size: 13))
+            .focused($focused, equals: field)
+            .overlay(alignment: .leading) {
+                if text.wrappedValue.isEmpty {
+                    Text(prompt)
+                        .font(.system(size: 13))
+                        .foregroundStyle(Palette.muted)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+            .padding(.horizontal, 11)
+            .frame(height: 33)
+            .background {
+                border.fill(Palette.ink.opacity(0.035))
+                    .onTapGesture { focused = field }
+            }
+            .overlay(border.strokeBorder(focused == field ? Palette.blue : Palette.ink.opacity(0.18),
+                                         lineWidth: focused == field ? 1.5 : 0.75))
+            .accessibilityLabel(label)
+            .accessibilityHint(prompt)
     }
 
     private var fields: some View {
         Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 10) {
             GridRow {
-                Text("VPS IP or SSH alias")
-                TextField("203.0.113.5 or my-server", text: $pairing.form.target)
-                    .focused($focused, equals: .target)
-                    .accessibilityLabel("VPS IP or SSH alias")
+                Text("VPS IP or SSH alias").fontWeight(.medium)
+                input("VPS IP or SSH alias", prompt: "203.0.113.5 or my-server", text: $pairing.form.target, field: .target)
             }
             GridRow {
-                Text("Profile name")
-                TextField("My VPS", text: $pairing.form.name)
-                    .focused($focused, equals: .name)
-                    .accessibilityLabel("Profile name")
+                Text("Profile name").fontWeight(.medium)
+                input("Profile name", prompt: "My VPS", text: $pairing.form.name, field: .name)
             }
         }
-        .textFieldStyle(.roundedBorder)
-        .controlSize(.large)
     }
 
     private var advanced: some View {
@@ -234,12 +267,9 @@ struct ContinuitySetupView: View {
             DisclosureGroup(isExpanded: $pairing.advanced) {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
-                        Text("Gateway port")
-                        TextField("8443", text: $pairing.form.port)
-                            .textFieldStyle(.roundedBorder)
-                            .focused($focused, equals: .port)
-                            .accessibilityLabel("Gateway port")
-                            .frame(width: 75)
+                        Text("Gateway port").fontWeight(.medium)
+                        input("Gateway port", prompt: "8443", text: $pairing.form.port, field: .port)
+                            .frame(width: 78)
                         detail("TCP and UDP")
                     }
                     Picker("Access", selection: $pairing.form.allPorts) {
@@ -248,15 +278,15 @@ struct ContinuitySetupView: View {
                     }
                     .pickerStyle(.segmented)
                     detail(pairing.form.allPorts
-                           ? "Allows public TCP and UDP destinations except DNS on port 53."
-                           : "Allows public websites over TCP 80 and 443, and UDP 443.")
+                           ? "All public TCP and UDP ports except DNS on port 53."
+                           : "Web traffic on TCP ports 80 and 443, and UDP port 443.")
                     Toggle("Use separate routing", isOn: $pairing.form.fullTunnel)
                         .toggleStyle(.checkbox)
                 }
                 .padding(.top, 9)
             } label: {
                 HStack {
-                    Text("Advanced").fontWeight(.medium)
+                    Text("Advanced").fontWeight(.semibold).foregroundStyle(Palette.blue)
                     Spacer()
                     if !pairing.advanced {
                         let port = pairing.form.validPort ? String(pairing.form.gatewayPort) : "Invalid port"
@@ -268,8 +298,8 @@ struct ContinuitySetupView: View {
                 NoteCard(tint: .orange) {
                     HStack(alignment: .top, spacing: 8) {
                         Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
-                        Text("Separate routing skips all custom rules, including blocks, for this profile only. DNS goes through the tunnel to 1.1.1.1.")
-                            .font(.system(size: 11.5))
+                        Text("When enabled, only this profile skips all custom rules, including blocks. DNS uses 1.1.1.1 through the tunnel.")
+                            .font(.system(size: 12))
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -278,34 +308,38 @@ struct ContinuitySetupView: View {
     }
 
     private func detail(_ text: String) -> some View {
-        Text(text).font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        Text(text)
+            .font(.system(size: 12.5))
+            .foregroundStyle(Palette.muted)
+            .lineSpacing(1)
+            .fixedSize(horizontal: false, vertical: true)
     }
 
     private var requirements: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            Divider().padding(.bottom, 5)
+        VStack(alignment: .leading, spacing: 9) {
+            Divider().padding(.bottom, 6)
             let port = pairing.form.validPort ? "port \(pairing.form.gatewayPort)" : "the gateway port"
             Label {
-                detail("Use root SSH on a Linux VPS. Allow TCP and UDP on \(port) in your VPS and provider firewalls.")
-            } icon: { Image(systemName: "server.rack") }
+                detail("Your Linux VPS needs root SSH access. Open \(port) for TCP and UDP on the VPS and at your provider.")
+            } icon: { Image(systemName: "server.rack").frame(width: 16) }
             Label {
                 if !pairing.canInstall {
                     detail("Install Homebrew or Continuity, then reopen setup.")
                 } else if pairing.needsInstall {
-                    detail("Homebrew will install or update Continuity. macOS may ask for administrator approval to install the helper.")
+                    detail("Homebrew will install or update Continuity. macOS may ask for administrator approval.")
                 } else {
-                    detail("macOS may ask for administrator approval to install the helper.")
+                    detail("macOS may ask for approval to install the helper.")
                 }
-            } icon: { Image(systemName: "lock") }
+            } icon: { Image(systemName: "lock").frame(width: 16) }
         }
-        .foregroundStyle(.secondary)
+        .foregroundStyle(Palette.muted)
     }
 
     private var actions: some View {
         HStack(spacing: 10) {
             if case .working(let message) = pairing.stage {
                 Spinner(size: .small)
-                Text(message).font(.callout).fixedSize(horizontal: false, vertical: true)
+                Text(message).font(.callout.weight(.medium)).fixedSize(horizontal: false, vertical: true)
                 Spacer()
                 Button("Stop…") { pairing.confirmStop = true }
                     .buttonStyle(RaisedButtonStyle())
@@ -314,6 +348,7 @@ struct ContinuitySetupView: View {
                 if case .failed(let failure) = pairing.stage, failure.code == "ssh_failed" {
                     Button("Continue in Terminal…") { pairing.continueInTerminal() }
                         .buttonStyle(.link)
+                        .foregroundStyle(Palette.blue)
                 }
                 Spacer()
                 Button("Cancel", action: close)
@@ -338,21 +373,22 @@ struct ContinuitySetupView: View {
         VStack(spacing: 14) {
             let paired = pairing.stage == .paired
             Image(systemName: paired ? "checkmark.circle.fill" : "terminal")
-                .font(.system(size: 40))
-                .foregroundStyle(Palette.blueDot)
-            Text(paired ? "“\(pairing.form.profile)” is ready" : "Finish pairing in Terminal")
-                .font(.system(size: 17, weight: .semibold))
-                .fixedSize(horizontal: false, vertical: true)
+                .font(.system(size: 42))
+                .foregroundStyle(Palette.blue)
+                .accessibilityHidden(true)
+            headline(paired ? "“\(pairing.form.profile)” is ready" : "Finish pairing in Terminal")
             if paired {
-                detail("The HTTPS test passed. Open Celare in the menu bar and select “\(pairing.form.profile)”. If you’re connected, selecting it switches your VPN immediately. Otherwise, click Connect.")
+                detail(pairing.model.tunnel?.isUp == true
+                       ? "The HTTPS test passed. Selecting this profile in Celare’s menu switches your active VPN immediately."
+                       : "The HTTPS test passed. Select this profile in Celare’s menu, then click Connect.")
             } else {
-                detail("Follow the SSH prompts in Terminal. When setup finishes, open Celare in the menu bar to see the new profile.")
+                detail("Follow the SSH prompts in Terminal. When setup finishes, your profile will appear in Celare’s menu.")
             }
             if pairing.model.serviceMissing || pairing.model.serviceOutdated {
                 NoteCard(tint: .orange) {
                     Text(pairing.model.serviceMissing
-                         ? "Install the background service from Celare’s menu before connecting."
-                         : "Update the background service from Celare’s menu before connecting. This can interrupt an active VPN.")
+                         ? "Install Celare’s background service from the menu before connecting."
+                         : "Update the background service in Celare’s menu first. This can interrupt your VPN.")
                         .font(.callout)
                         .fixedSize(horizontal: false, vertical: true)
                 }

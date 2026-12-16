@@ -1,9 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// celare's mark: a thick ring open to the right, around a dot. Defined in
-/// a 24-unit square, like the SVG on the site, and drawn from this one
-/// definition everywhere: menu bar, the menu, the app icon.
+/// The menu bar keeps a simple C with a status dot at 18 points.
 enum Mark {
     static let unit: CGFloat = 24
     static let ringRadius: CGFloat = 8.5
@@ -64,35 +62,29 @@ struct MarkView: View {
     }
 }
 
-/// The app icon: the mark in white on the app's convex deep blue, on the
-/// macOS icon grid (an 824-point tile in a 1024-point canvas).
+/// The website mark on the macOS icon grid.
 struct AppIconView: View {
+    let logo: NSImage
+
     var body: some View {
         let tile = RoundedRectangle(cornerRadius: 185, style: .continuous)
         ZStack {
-            tile
-                .fill(LinearGradient(colors: [Color(red: 0.29, green: 0.46, blue: 0.88), Color(red: 0.07, green: 0.18, blue: 0.48)],
-                                     startPoint: .top, endPoint: .bottom))
-                .overlay(
-                    tile.inset(by: 3).stroke(
-                        LinearGradient(colors: [.white.opacity(0.45), .clear], startPoint: .top, endPoint: .center),
-                        lineWidth: 6)
-                )
-                .overlay(tile.stroke(Color.black.opacity(0.35), lineWidth: 2))
-                .shadow(color: .black.opacity(0.32), radius: 18, y: 12)
-            MarkView()
-                .foregroundStyle(.white)
-                .frame(width: 520, height: 520)
-                .shadow(color: .black.opacity(0.28), radius: 6, y: 5)
+            tile.fill(Color(.sRGB, red: 253 / 255, green: 253 / 255, blue: 251 / 255))
+                .overlay(tile.stroke(Color.black.opacity(0.14), lineWidth: 2))
+                .shadow(color: .black.opacity(0.28), radius: 18, y: 12)
+            Image(nsImage: logo)
         }
         .frame(width: 824, height: 824)
         .frame(width: 1024, height: 1024)
     }
 
-    /// Renders the 1024-pixel master PNG `make icon` turns into AppIcon.icns.
+    /// Only `make icon` reads the SVG, from the repository root.
     @MainActor
     static func write(to path: String) -> Bool {
-        let renderer = ImageRenderer(content: AppIconView())
+        guard let logo = NSImage(contentsOfFile: "site/logo.svg") else { return false }
+        // Rasterize the vector at its final size before SwiftUI draws it.
+        logo.size = NSSize(width: 666, height: 666)
+        let renderer = ImageRenderer(content: AppIconView(logo: logo))
         renderer.scale = 1
         guard let image = renderer.nsImage, let tiff = image.tiffRepresentation,
               let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) else { return false }

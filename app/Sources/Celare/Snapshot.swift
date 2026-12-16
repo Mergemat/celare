@@ -17,8 +17,6 @@ enum Snapshot {
         }
         let dark = args.contains("--dark")
         let view = MenuView(model: model, live: false)
-            // Stands in for the popover's frosted material.
-            .background(dark ? Color(white: 0.16) : Color(white: 0.93))
             .environment(\.colorScheme, dark ? .dark : .light)
             .environment(\.snapshot, true)
         let renderer = ImageRenderer(content: view)
@@ -67,6 +65,19 @@ enum Snapshot {
             model.busy = "Connecting…"
         case "empty":
             model.tunnel = tunnel(up: false, last: nil)
+        case "update":
+            model.appVersion = "0.3.2"
+            model.tunnel = Tunnel(state: "down", node: nil, since: Date(), pending: nil, version: "0.3.0",
+                                  lastNode: nil, system: nil)
+        case "full":
+            let name = "My VPS"
+            nodes[0] = NodeView(name: name, source: "config", protocol: "continuity", address: "2001:db8::1",
+                                port: 8443, transport: nil, security: nil, fullTunnel: true)
+            model.nodes = nodes
+            model.latency = measured
+            model.latency[name] = TestResult(node: name, ok: true, latencyMs: 96, error: nil)
+            model.tunnel = Tunnel(state: "up", node: name, since: Date().addingTimeInterval(-300),
+                                  pending: nil, version: nil, lastNode: name, system: SystemInfo(interface: "en0", tun: nil))
         case "down":
             model.tunnel = tunnel(up: false)
             model.nodes = nodes

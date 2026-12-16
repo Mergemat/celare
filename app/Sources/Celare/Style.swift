@@ -5,131 +5,130 @@ import SwiftUI
 // a State macro whose plugin ships with Xcode but not Command Line Tools.
 typealias ViewState<Value> = SwiftUI.State<Value>
 
-/// The design has one loud thing: the deep-blue convex bar that carries
-/// the main action. Everything else is quiet. Secondary controls sit flat
-/// and rise convex under the pointer, so what's clickable still reveals
-/// itself by shape.
+// Shared with the Celare site. The dark palette preserves the contrast
+// between small captions, the selected profile and the window.
 enum Palette {
-    static let blueTop = Color(red: 0.25, green: 0.42, blue: 0.86)
-    static let blueBottom = Color(red: 0.09, green: 0.20, blue: 0.55)
-    static let blueDot = Color(red: 0.30, green: 0.50, blue: 0.95)
+    static let paper = adaptive(0xfdfdfb, 0x16171b)
+    static let ink = adaptive(0x14161b, 0xf9f9f6)
+    static let muted = adaptive(0x606571, 0xb5b9c5)
+    static let blue = adaptive(0x2055dc, 0x8aafff)
+    static let blueDot = blue
+    static let cobalt = Color(.sRGB, red: 32 / 255, green: 85 / 255, blue: 220 / 255)
+    static let surface = adaptive(0xedeeef, 0x292b32)
+    static let line = ink.opacity(0.12)
 
-    static let raisedTop = adaptive(light: (1.00, 1.00, 1.00, 0.95), dark: (1, 1, 1, 0.13))
-    static let raisedBottom = adaptive(light: (0.93, 0.94, 0.96, 0.95), dark: (1, 1, 1, 0.05))
-
-    private static func adaptive(light: (CGFloat, CGFloat, CGFloat, CGFloat), dark: (CGFloat, CGFloat, CGFloat, CGFloat)) -> Color {
+    private static func adaptive(_ light: Int, _ dark: Int) -> Color {
         Color(nsColor: NSColor(name: nil) { appearance in
-            let c = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
-            return NSColor(srgbRed: c.0, green: c.1, blue: c.2, alpha: c.3)
+            let rgb = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
+            return NSColor(srgbRed: CGFloat((rgb >> 16) & 255) / 255,
+                           green: CGFloat((rgb >> 8) & 255) / 255,
+                           blue: CGFloat(rgb & 255) / 255, alpha: 1)
         })
     }
 }
 
-/// A convex surface: top-lit gradient, hairline border, inner highlight
-/// along the top edge, tight shadow.
-struct ConvexSurface: View {
-    var blue: Bool
-    var pressed: Bool
-    var radius: CGFloat
+@MainActor
+enum Artwork {
+    static let logo = image("logo", size: NSSize(width: 96, height: 96))
+    static let agent = image("agent", size: NSSize(width: 156, height: 144))
 
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-        let top = blue ? Palette.blueTop : Palette.raisedTop
-        let bottom = blue ? Palette.blueBottom : Palette.raisedBottom
-        shape
-            .fill(LinearGradient(colors: pressed ? [bottom, top] : [top, bottom], startPoint: .top, endPoint: .bottom))
-            .overlay(
-                // The lit top edge that makes it read as raised.
-                shape.inset(by: 0.75).stroke(
-                    LinearGradient(colors: [.white.opacity(blue ? 0.35 : 0.5), .clear], startPoint: .top, endPoint: .center),
-                    lineWidth: 0.75)
-            )
-            .overlay(shape.stroke(Color.black.opacity(blue ? 0.35 : 0.12), lineWidth: 0.5))
-            .shadow(color: .black.opacity(pressed ? 0.05 : 0.22), radius: pressed ? 0.5 : 1.5, y: pressed ? 0 : 1)
+    private static func image(_ name: String, size: NSSize) -> NSImage? {
+        guard let file = Bundle.main.url(forResource: name, withExtension: "svg"),
+              let image = NSImage(contentsOf: file) else { return nil }
+        image.size = size
+        return image
     }
 }
 
-/// The main action. Always raised, always deep blue.
+struct CelareLogo: View {
+    var body: some View {
+        Group {
+            if let logo = Artwork.logo {
+                Image(nsImage: logo).renderingMode(.template).resizable().scaledToFit()
+            } else {
+                MarkView()
+            }
+        }
+        .foregroundStyle(Palette.blue)
+        .accessibilityHidden(true)
+    }
+}
+
 struct PrimaryBarStyle: ButtonStyle {
+    var height: CGFloat = 34
     @Environment(\.isEnabled) private var isEnabled
+    @ViewState private var hovering = false
 
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
+        let highlighted = isEnabled && (hovering || configuration.isPressed)
+        return configuration.label
             .labelStyle(BarLabelStyle())
-            .font(.system(size: 12.5, weight: .semibold))
-            .foregroundStyle(.white)
+            .font(.system(size: height > 34 ? 13.5 : 12.5, weight: .semibold))
+            .foregroundStyle(highlighted ? Color.white : Palette.paper)
+            .padding(.horizontal, 8)
             .frame(maxWidth: .infinity)
-            .frame(height: 30)
-            .background(ConvexSurface(blue: true, pressed: configuration.isPressed, radius: 8))
-            .opacity(isEnabled ? 1 : 0.5)
-            .contentShape(Rectangle())
+            .frame(height: height)
+            .background(highlighted ? Palette.cobalt : Palette.ink, in: Capsule())
+            .opacity(isEnabled ? (configuration.isPressed ? 0.84 : 1) : 0.46)
+            .contentShape(Capsule())
+            .onHover { hovering = $0 }
     }
 }
 
-/// A lit band across the primary bar shows the time left to Keep.
 struct BarFill: View {
     let fraction: Double
 
     var body: some View {
         GeometryReader { geo in
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(Color.white.opacity(0.12))
-                .frame(width: geo.size.width * fraction)
+            Palette.paper.opacity(0.19)
+                .frame(width: geo.size.width * min(1, max(0, fraction)))
         }
+        .clipShape(Capsule())
         .allowsHitTesting(false)
     }
 }
 
-/// A secondary button that is always raised (Revert, next to Keep).
 struct RaisedButtonStyle: ButtonStyle {
-    var height: CGFloat = 30
+    var height: CGFloat = 34
+    @Environment(\.isEnabled) private var isEnabled
+    @ViewState private var hovering = false
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: height < 30 ? 11 : 12.5, weight: .medium))
-            .padding(.horizontal, height < 30 ? 10 : 12)
+            .font(.system(size: height < 30 ? 11 : 12.5, weight: .semibold))
+            .padding(.horizontal, height < 30 ? 10 : 14)
             .frame(height: height)
-            .background(ConvexSurface(blue: false, pressed: configuration.isPressed, radius: 8))
-            .contentShape(Rectangle())
+            .background(hovering ? Palette.blue.opacity(configuration.isPressed ? 0.18 : 0.11) : Palette.surface, in: Capsule())
+            .opacity(isEnabled ? 1 : 0.5)
+            .contentShape(Capsule())
+            .onHover { hovering = $0 && isEnabled }
     }
 }
 
-/// Flat at rest, convex under the pointer: rows and footer actions.
 struct HoverRaiseStyle: ButtonStyle {
-    var radius: CGFloat = 6
+    var radius: CGFloat = 8
     var horizontal: CGFloat = 8
     var vertical: CGFloat = 5
+    var selected = false
+    @ViewState private var hovering = false
+    @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
-        HoverRaise(configuration: configuration, radius: radius, horizontal: horizontal, vertical: vertical)
-    }
-
-    private struct HoverRaise: View {
-        let configuration: Configuration
-        let radius: CGFloat
-        let horizontal: CGFloat
-        let vertical: CGFloat
-        @ViewState private var hovering = false
-        @Environment(\.isEnabled) private var isEnabled
-
-        var body: some View {
-            configuration.label
-                .padding(.horizontal, horizontal)
-                .padding(.vertical, vertical)
-                .background(
-                    ConvexSurface(blue: false, pressed: configuration.isPressed, radius: radius)
-                        .opacity(hovering || configuration.isPressed ? 1 : 0)
-                )
-                .opacity(isEnabled ? 1 : 0.45)
-                .contentShape(Rectangle())
-                .onHover { hovering = $0 && isEnabled }
-                .animation(.easeOut(duration: 0.1), value: hovering)
-        }
+        let over = hovering || configuration.isPressed
+        let fill = selected ? Palette.blue.opacity(over ? 0.16 : 0.09)
+            : over ? Palette.ink.opacity(configuration.isPressed ? 0.12 : 0.06) : Color.clear
+        return configuration.label
+            .padding(.horizontal, horizontal)
+            .padding(.vertical, vertical)
+            .background(fill, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+            .opacity(isEnabled ? 1 : 0.5)
+            .contentShape(Rectangle())
+            .onHover { hovering = $0 && isEnabled }
     }
 }
 
 extension Font {
-    static let mono = Font.system(size: 10.5, weight: .regular, design: .monospaced)
+    static let mono = Font.system(size: 11, weight: .regular, design: .monospaced)
 }
 
 /// Icon and title for the primary bar, the icon a touch lighter.

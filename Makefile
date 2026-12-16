@@ -5,7 +5,7 @@
 #   make app       dist/Celare.app, with the CLI inside
 #   make release   dist/Celare-<version>.zip, dist/celare-<version>-darwin.tar.gz, checksums
 #   make run       build the app and open it
-#   make icon      redraw app/AppIcon.icns from the mark in app/Sources/Celare/Mark.swift
+#   make icon      redraw app/AppIcon.icns from site/logo.svg with the macOS icon renderer
 #
 # site/ deploys to celare.omarov.sh on every push to main, through Vercel's
 # GitHub integration.
@@ -54,6 +54,7 @@ app: cli
 		-output $(APP)/Contents/MacOS/Celare $(APP)/Contents/MacOS/Celare
 	cp $(DIST)/celare $(APP)/Contents/Resources/celare
 	cp app/AppIcon.icns $(APP)/Contents/Resources/AppIcon.icns
+	cp site/logo.svg site/agent.svg $(APP)/Contents/Resources/
 	sed 's/VERSION/$(VERSION)/g' app/Info.plist > $(APP)/Contents/Info.plist
 	codesign --force --sign - $(APP)
 	lipo "$(APP)/Contents/MacOS/Celare" -verify_arch arm64
