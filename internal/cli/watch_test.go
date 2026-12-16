@@ -203,6 +203,11 @@ func TestWatchRecovery(t *testing.T) {
 				}
 				synctest.Wait()
 				before := starts()
+				if scenario == "resume" || scenario == "network move" {
+					assertWarnings(t, d, "reconnecting")
+				} else {
+					assertWarnings(t, d, "reconnecting", "session_restarted", "reconnecting")
+				}
 				if s := d.Tunnel(); s.State != "down" || !s.Recovering || s.Node != "" || d.Recovery() != saved {
 					t.Fatalf("lost requested session: %+v", s)
 				}
@@ -234,6 +239,9 @@ func TestWatchRecovery(t *testing.T) {
 					}
 					time.Sleep(2 * time.Minute)
 					synctest.Wait()
+					if scenario != "shutdown" {
+						assertWarnings(t, d, "reconnecting", "session_restarted", "reconnecting", "retries_ended")
+					}
 					if starts() != before || d.Current() != want {
 						t.Fatalf("stale retry: %d -> %d, %+v", before, starts(), d.Tunnel())
 					}
@@ -241,6 +249,11 @@ func TestWatchRecovery(t *testing.T) {
 					offline.Store(false)
 					time.Sleep(time.Millisecond)
 					synctest.Wait()
+					if scenario == "crash" {
+						assertWarnings(t, d, "reconnecting", "session_restarted", "reconnecting", "session_restarted")
+					} else {
+						assertWarnings(t, d, "reconnecting", "session_restarted")
+					}
 					if starts() != before+1 || d.Current() != saved || d.Recovery() != nil || !d.Tunnel().FullTunnel || tunnel.Interface() != iface() {
 						t.Fatalf("did not recover committed request: %d -> %d, %+v", before, starts(), d.Tunnel())
 					}

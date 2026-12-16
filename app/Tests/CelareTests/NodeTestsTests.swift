@@ -4,6 +4,15 @@ import Testing
 
 @MainActor
 struct NodeTestsTests {
+    @Test func routeWarningsUseOnlyRecognizedCodes() throws {
+        for (reason, label) in [("no_ipv4_route", "No IPv4"), ("no_ipv6_route", "No IPv6"),
+                                ("no_default_route", "No route"), ("server unavailable", "Failed")] {
+            let data = Data(#"{"node":"test","ok":false,"reason":"\#(reason)","error":"no_ipv4_route"}"#.utf8)
+            let result = try JSONDecoder.celare.decode(TestResult.self, from: data)
+            #expect(result.label == label)
+        }
+    }
+
     @Test func completedNodesAppearBeforeSlowNodesAndControlsStayAvailable() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }

@@ -95,7 +95,7 @@ func (a *app) nodesBenchCmd() *cobra.Command {
 							sessions[i], err = a.openProbe(cfg, e, up.Interface)
 						}
 						if err != nil {
-							r.Error = err.Error()
+							r = routeFailure(err)
 						}
 					}
 					if sessions[i] != nil {

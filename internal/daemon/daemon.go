@@ -186,6 +186,7 @@ type Daemon struct {
 	pending  *Change
 	changes  []*Change // oldest first
 	events   []Event
+	recent   []WarningEvent
 	seq      int64
 }
 
@@ -526,6 +527,12 @@ func (d *Daemon) Revert(id string) (Change, error) {
 // Restart reuses the exact requested spec. Recheck the caller's observation
 // under op so a late retry cannot undo a disconnect, switch or rollback.
 func (d *Daemon) Restart(reason string, needed func() bool) error {
+	return d.RestartObserved(reason, needed, nil)
+}
+
+// RestartObserved calls starting only after all checks pass and before
+// detaching the current session. Like needed, it runs under op.
+func (d *Daemon) RestartObserved(reason string, needed func() bool, starting func()) error {
 	d.op.Lock()
 	defer d.op.Unlock()
 	d.mu.Lock()
@@ -533,6 +540,9 @@ func (d *Daemon) Restart(reason string, needed func() bool) error {
 	d.mu.Unlock()
 	if target == nil || !needed() || pending != nil && !d.clock.Now().Before(*pending.Deadline) {
 		return nil
+	}
+	if starting != nil {
+		starting()
 	}
 	d.setRecovery(target)
 	err := d.switchTo(target)

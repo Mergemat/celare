@@ -77,6 +77,7 @@ type session struct {
 	engine      Engine
 	// The selected route is only needed by the running session's watcher.
 	uplink                      netconf.Route
+	otherFamily                 string // A/AAAA sibling, in memory only
 	lastCapture, captureWarning CaptureWarning
 }
 
@@ -130,7 +131,7 @@ func (t *Tunnel) Upstream(ours, address string) (netconf.Route, error) {
 
 // ResolveUpstream pins the server before choosing the route for its IP family.
 func (t *Tunnel) ResolveUpstream(n node.Node, ours string) (node.Node, netconf.Route, error) {
-	n, err := t.pinAddress(n)
+	n, other, err := t.pinAddress(n)
 	if err != nil {
 		return n, netconf.Route{}, err
 	}
@@ -138,10 +139,10 @@ func (t *Tunnel) ResolveUpstream(n node.Node, ours string) (node.Node, netconf.R
 	if err != nil {
 		return n, netconf.Route{}, err
 	}
-	return chooseUplink(n, routes, ours)
+	return chooseUplink(n, other, routes, ours)
 }
 
-func chooseUplink(n node.Node, routes []netconf.Route, ours string) (node.Node, netconf.Route, error) {
+func chooseUplink(n node.Node, other string, routes []netconf.Route, ours string) (node.Node, netconf.Route, error) {
 	if n.Protocol == node.Continuity {
 		if err := n.ValidateContinuity(); err != nil {
 			return n, netconf.Route{}, err
@@ -154,20 +155,35 @@ func chooseUplink(n node.Node, routes []netconf.Route, ours string) (node.Node, 
 		n.Packet.Alternate = primary.String()
 		n.Address, n.Port = alt.Addr().String(), int(alt.Port())
 		up, err = upstream(routes, ours, n.Address)
+	} else if err != nil && other != "" && n.Protocol != node.Continuity {
+		n.Address = other
+		up, err = upstream(routes, ours, other)
 	}
 	return n, up, err
 }
+
+var (
+	ErrNoDefaultRoute = errors.New("no default route outside Celare. Reconnect Wi-Fi or Ethernet first")
+	ErrNoIPv4Route    = errors.New("this server needs IPv4, but only an IPv6 route is available outside Celare")
+	ErrNoIPv6Route    = errors.New("this server needs IPv6, but only an IPv4 route is available outside Celare")
+)
 
 func upstream(routes []netconf.Route, ours, address string) (netconf.Route, error) {
 	ip := net.ParseIP(address)
 	if ip == nil {
 		return netconf.Route{}, fmt.Errorf("server address %q is not resolved", address)
 	}
-	up, ok := netconf.Upstream(routes, ours, ip.To4() == nil)
-	if !ok {
-		return netconf.Route{}, errors.New("no network: there is no default route; connect Wi-Fi or Ethernet first")
+	v6 := ip.To4() == nil
+	if up, ok := netconf.Upstream(routes, ours, v6); ok {
+		return up, nil
 	}
-	return up, nil
+	if _, ok := netconf.Upstream(routes, ours, !v6); !ok {
+		return netconf.Route{}, ErrNoDefaultRoute
+	}
+	if v6 {
+		return netconf.Route{}, ErrNoIPv6Route
+	}
+	return netconf.Route{}, ErrNoIPv4Route
 }
 
 func (t *Tunnel) ServerAddress() string {
@@ -242,13 +258,17 @@ func (t *Tunnel) Start(s daemon.Spec) error {
 		return err
 	}
 	clock.lap("network")
-	n, err := t.pinAddress(s.Node)
+	n, other, err := t.pinAddress(s.Node)
 	if err != nil {
 		return err
 	}
-	n, up, err := chooseUplink(n, routes, "")
+	primary := n.Address
+	n, up, err := chooseUplink(n, other, routes, "")
 	if err != nil {
 		return err
+	}
+	if other != "" && n.Address != primary {
+		other = primary
 	}
 	clock.lap("resolve")
 	if err := t.reach(n, up.Interface); err != nil {
@@ -264,6 +284,7 @@ func (t *Tunnel) Start(s daemon.Spec) error {
 		Interface:    up.Interface,
 		Address:      n.Address,
 		uplink:       up,
+		otherFamily:  other,
 		ScopedRoutes: MissingScopedDefaults(routes, up.Interface),
 	}
 	clock.lap("checks")
@@ -520,30 +541,43 @@ func (t *Tunnel) writeRestore(s *session) error {
 // into the tunnel, Xray resolving its own server would need the tunnel to
 // be up already. The domain is kept wherever the server sees it: the TLS
 // server name and HTTP host headers.
-func (t *Tunnel) pinAddress(n node.Node) (node.Node, error) {
+// Keep one IP of each family from the same lookup. A literal, including
+// a pinned Continuity gateway, never gets a synthesized alternate.
+func (t *Tunnel) pinAddress(n node.Node) (node.Node, string, error) {
 	if n.Protocol == node.Continuity {
-		return n, n.ValidateContinuity()
+		return n, "", n.ValidateContinuity()
 	}
 	host := n.Address
 	if net.ParseIP(host) != nil {
-		return n, nil
+		return n, "", nil
 	}
 	lookup := t.Lookup
 	if lookup == nil {
 		lookup = net.LookupIP
 	}
 	ips, err := lookup(host)
-	if err != nil || len(ips) == 0 {
-		return n, fmt.Errorf("resolve server %s: %v", host, err)
+	if err != nil {
+		return n, "", fmt.Errorf("resolve server %s: %w", host, err)
 	}
-	ip := ips[0]
+	var v4, v6 string
 	for _, candidate := range ips {
 		if candidate.To4() != nil {
-			ip = candidate
-			break
+			if v4 == "" {
+				v4 = candidate.String()
+			}
+		} else if candidate.To16() != nil && v6 == "" {
+			v6 = candidate.String()
 		}
 	}
-	n.Address = ip.String()
+	if v4 == "" && v6 == "" {
+		return n, "", fmt.Errorf("resolve server %s: no IP addresses", host)
+	}
+	// Preserve IPv4 preference on dual-stack networks.
+	if v4 != "" {
+		n.Address = v4
+	} else {
+		n.Address, v6 = v6, ""
+	}
 	if n.Security.SNI == "" && (n.Security.Type == "tls" || n.Protocol == "hysteria2") {
 		n.Security.SNI = host
 	}
@@ -557,7 +591,7 @@ func (t *Tunnel) pinAddress(n node.Node) (node.Node, error) {
 			n.Transport.Authority = host
 		}
 	}
-	return n, nil
+	return n, v6, nil
 }
 
 func logLevel(file string) string {

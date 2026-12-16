@@ -101,7 +101,7 @@ final class ContinuityPairing {
     var canInstall: Bool { runner.canInstall }
 
     func fail(_ failure: CLI.Failure) {
-        if ["routing_required", "routing_mismatch", "invalid_port"].contains(failure.code) {
+        if ["routing_required", "routing_mismatch", "invalid_port", "profile_taken"].contains(failure.code) {
             advanced = true
         }
         stage = .failed(failure)

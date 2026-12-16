@@ -499,6 +499,21 @@ struct MenuView: View {
                 Menu {
                     Button("Set up Continuity…", action: showContinuity)
                     Divider()
+                    if let warnings = model.tunnel?.system?.recentWarnings, !warnings.isEmpty {
+                        Menu("Recent Issues") {
+                            Text("All profiles · Last hour")
+                            Divider()
+                            ForEach(warnings.indices.reversed(), id: \.self) { index in
+                                Text(verbatim: warnings[index].menuLine)
+                            }
+                            Divider()
+                            Button("Copy Times and Events") {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(LocalWarning.report(warnings), forType: .string)
+                                model.say("Copied recent issues")
+                            }
+                        }
+                    }
                     if let history = model.tunnel?.system?.continuity {
                         Menu("Continuity History") {
                             ForEach(history.menuLines, id: \.self) { Text(verbatim: $0) }

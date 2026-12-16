@@ -157,6 +157,13 @@ for Disconnect. In JSON, `state` describes the session and
 `system.captureWarning` reports the problem. The checks send no traffic.
 They cannot tell which route or resolver every app uses. There is no kill switch.
 
+If a problem clears, look under **More → Recent Issues** or run
+`celare status --history`. The service keeps up to eight local warning and
+recovery events from the last hour across all profiles. It forgets them on
+restart. **Copy Times and Events** includes UTC timestamps and fixed messages
+only. A restart means the tunnel started again. It does not verify access to
+the internet. The history adds no network requests or log files.
+
 A trial checks these settings again before **Keep** and on both sides of a
 `--probe` request. Use a final URL that responds without a redirect. An HTTP
 response verifies reachability for custom URLs, including a response like 401.
@@ -168,10 +175,18 @@ content or exit IP. A failed verification rolls back a probe or
 leaves the trial timer running. The history keeps the URL origin only.
 A failed custom check never triggers a second probe to the built-in URL.
 
+A **No IPv6** or **No IPv4** test result means macOS lacked a default route
+for that address family outside Celare. **No route** means neither family had
+one. A timeout alone cannot identify the cause. For hostnames with both A
+and AAAA records, Celare can use whichever family has a route. A paired
+gateway with one pinned IP still needs a route for that IP.
+
 ## Local setup
 
-Keep the app and service on the same version. Continuity 0.2.2 can reuse a verified
-0.2.1 gateway without changing its files or restarting it.
+Keep the app and service on the same version. With Continuity 0.2.3 or later,
+run `continuity core status` to compare the copy Celare uses with the installed
+Homebrew release. Use `continuity core update` to update that copy for the next
+connection. It leaves the gateway and profiles alone.
 An administrator installs the verified macOS executable at
 `/Library/PrivilegedHelperTools/continuity-core` with owner root and mode
 0755. The daemon rejects symlinks and requires the executable and its

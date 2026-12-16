@@ -21,15 +21,17 @@ struct SystemInfo: Decodable, Sendable, Hashable {
     let tun: String?
     let continuity: ContinuityHistory?
     let captureWarning: String?
+    let recentWarnings: [LocalWarning]
 
     init(interface: String?, tun: String?, continuity: ContinuityHistory? = nil, captureWarning: String? = nil) {
         self.interface = interface
         self.tun = tun
         self.continuity = continuity
         self.captureWarning = captureWarning
+        self.recentWarnings = []
     }
 
-    private enum CodingKeys: CodingKey { case interface, tun, continuity, captureWarning }
+    private enum CodingKeys: CodingKey { case interface, tun, continuity, captureWarning, recentWarnings }
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -38,6 +40,8 @@ struct SystemInfo: Decodable, Sendable, Hashable {
         // Optional diagnostics must never prevent the tunnel status from loading.
         continuity = try? values.decode(ContinuityHistory.self, forKey: .continuity)
         captureWarning = try? values.decode(String.self, forKey: .captureWarning)
+        recentWarnings = (try? values.decode([LocalWarning.Row].self, forKey: .recentWarnings))?
+            .suffix(8).compactMap(\.event) ?? []
     }
 }
 
@@ -56,13 +60,7 @@ struct Tunnel: Decodable, Sendable, Hashable {
     var hasSession: Bool { state == "up" && recovering != true }
     var captureWarning: String? {
         guard hasSession else { return nil }
-        switch system?.captureWarning {
-        case "tun_missing": return "VPN interface missing"
-        case "tun_down": return "VPN interface down"
-        case "routes_missing": return "VPN routes missing"
-        case "dns_changed": return "VPN DNS changed"
-        default: return nil
-        }
+        return system?.captureWarning.flatMap(LocalWarning.Code.init(rawValue:))?.captureWarning
     }
     var isUp: Bool { hasSession && captureWarning == nil }
     var isRecovering: Bool { recovering == true }
@@ -92,10 +90,17 @@ struct TestResult: Decodable, Sendable, Hashable {
     let latencyMs: Int?
     let error: String?
     var timedOut: Bool? = nil
+    var reason: String? = nil
 
     var label: String {
         if ok { return latencyMs.map { "\($0) ms" } ?? "Replied" }
-        return timedOut == true ? "Timed out" : "Failed"
+        if timedOut == true { return "Timed out" }
+        switch reason {
+        case "no_ipv4_route": return "No IPv4"
+        case "no_ipv6_route": return "No IPv6"
+        case "no_default_route": return "No route"
+        default: return "Failed"
+        }
     }
 }
 

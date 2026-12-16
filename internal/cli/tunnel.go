@@ -13,12 +13,19 @@ import (
 )
 
 func (a *app) statusCmd() *cobra.Command {
-	return &cobra.Command{
+	var history bool
+	cmd := &cobra.Command{
 		Use:   "status",
 		Short: "Show the tunnel, any pending change, and warnings",
 		Args:  exactArgs(0, "no arguments"),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			t, err := a.client().Tunnel(cmd.Context())
+			if history {
+				if err != nil {
+					return failure("daemon_unreachable", "warning history unavailable", "")
+				}
+				return a.warningHistory(t)
+			}
 			if err != nil {
 				return err
 			}
@@ -36,6 +43,30 @@ func (a *app) statusCmd() *cobra.Command {
 			return a.ok(t, func(w io.Writer) { printTunnel(w, t) }, next...)
 		},
 	}
+	cmd.Flags().BoolVar(&history, "history", false, "show the last eight local warnings and recoveries across profiles in the past hour")
+	return cmd
+}
+
+func (a *app) warningHistory(t api.Tunnel) error {
+	out := []daemon.WarningEvent{}
+	if t.System != nil {
+		history := t.System.RecentWarnings
+		for _, e := range history[max(0, len(history)-daemon.WarningLimit):] {
+			if e.Valid() {
+				e.Time = e.Time.UTC()
+				out = append(out, e)
+			}
+		}
+	}
+	return a.ok(out, func(w io.Writer) {
+		fmt.Fprintln(w, "Recent issues · all profiles · last hour · up to 8 changes")
+		if len(out) == 0 {
+			fmt.Fprintln(w, "No recent changes reported. Older services may omit history.")
+		}
+		for _, e := range out {
+			fmt.Fprintf(w, "%s · %s\n", e.Time.Local().Format(time.TimeOnly), strings.ReplaceAll(e.Code, "_", " "))
+		}
+	})
 }
 
 func captureWarning(t api.Tunnel) string {

@@ -51,7 +51,7 @@ func (t *Tunnel) UplinkChange(n node.Node) UplinkChange {
 	if n.Protocol != node.Continuity {
 		n.Address = s.Address
 	}
-	_, next, err := chooseUplink(n, routes, s.Tun)
+	_, next, err := chooseUplink(n, s.otherFamily, routes, s.Tun)
 	if err != nil {
 		return UplinkChange{}
 	}

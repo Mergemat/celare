@@ -155,6 +155,13 @@ struct ContinuitySetup: Sendable {
         case "routing_mismatch":
             message = "This profile uses a different routing mode."
             hint = "Match the saved mode under Advanced. Full tunnel skips your blocks."
+        case "no_ipv4_route", "no_ipv6_route":
+            let family = code == "no_ipv4_route" ? "IPv4" : "IPv6"
+            message = "Profile saved. No \(family) route."
+            hint = "Switch to a network with \(family) and test the saved profile."
+        case "no_default_route":
+            message = "Profile saved. No network route."
+            hint = "Reconnect to your network and test the saved profile."
         case "probe_failed":
             message = "The profile was saved, but the connection test failed."
             hint = "Check the gateway port in the VPS firewall, then test the profile in Celare."
@@ -162,8 +169,8 @@ struct ContinuitySetup: Sendable {
             message = "The Mac core needs administrator approval."
             hint = "Try again and approve the macOS prompt."
         case "profile_taken":
-            message = "A different profile already uses this name."
-            hint = "Choose another name or review the existing profile in Celare."
+            message = "This profile name is in use."
+            hint = "Same VPS? Match the original SSH address, Gateway port and Access. Use a new name for another VPS."
         case "service_outdated":
             message = "Celare’s background service needs an update."
             hint = "When a brief interruption is safe, click Update in the Celare menu, then try again."
@@ -191,7 +198,7 @@ struct ContinuitySetup: Sendable {
             ready = line == "[ready]"
             if let match = line.wholeMatch(of: /continuity ([v0-9.]+)(?: \([A-Za-z0-9._-]+\))?/) {
                 supported = ContinuitySetup.supported(String(match.1))
-            } else if let match = line.wholeMatch(of: /\[error:([a-z_]{1,32})\]/) {
+            } else if let match = line.wholeMatch(of: /\[error:([a-z][a-z0-9_]{0,31})\]/) {
                 error = String(match.1)
             } else if stage < 4, line == "[\(stage + 1)/4]" || line.hasPrefix("[\(stage + 1)/4] ") {
                 stage += 1

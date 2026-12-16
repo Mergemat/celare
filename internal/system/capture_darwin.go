@@ -160,31 +160,34 @@ func (t *Tunnel) VerifyCapture() error {
 
 // PollCapture is advisory. It never changes the desired tunnel or triggers
 // recovery. A warning requires two matching readings for the same session.
-func (t *Tunnel) PollCapture() {
+// A clean reading can clear only a warning confirmed in this session.
+func (t *Tunnel) PollCapture() (CaptureWarning, bool) {
 	if t.InspectCapture == nil {
-		return
+		return "", false
 	}
 	t.mu.Lock()
 	s := t.session
 	t.mu.Unlock()
 	if s == nil {
-		return
+		return "", false
 	}
 	result := t.InspectCapture(s.Tun)
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.session != s {
-		return
+		return "", false
 	}
 	select {
 	case <-s.engine.Done():
-		return
+		return "", false
 	default:
 	}
+	before := s.captureWarning
 	if result == "" || (result != captureUnknown && result == s.lastCapture) {
 		s.captureWarning = result
 	}
 	s.lastCapture = result
+	return s.captureWarning, before != s.captureWarning
 }
 
 // RuntimeInfo returns one snapshot. Neither the last reading nor a warning

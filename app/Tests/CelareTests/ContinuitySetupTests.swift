@@ -156,6 +156,7 @@ struct ContinuitySetupTests {
         let f = try Fixture()
         defer { f.clean() }
         for code in ["ssh_failed", "routing_required", "routing_mismatch", "probe_failed", "admin_required", "profile_taken",
+                     "no_ipv4_route", "no_ipv6_route", "no_default_route",
                      "service_outdated", "config_invalid", "gateway_failed", "setup_failed", "private_key"] {
             try f.helper("echo 'SECRET'\necho '[error:\(code)]'\nexit 1")
             do {

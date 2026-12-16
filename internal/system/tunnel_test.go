@@ -531,3 +531,39 @@ func TestHTTPTransportFamily(t *testing.T) {
 		}
 	}
 }
+
+func TestHostnameUsesRoutableFamilyAndRetainsServerName(t *testing.T) {
+	v4 := netconf.Route{Interface: "en0", Gateway: "192.0.2.1"}
+	v6 := netconf.Route{Interface: "en4", Gateway: "fe80::1%en4", IPv6: true}
+	ours := netconf.Route{Interface: "utun7"}
+	const host = "vpn.example.test"
+	for _, tc := range []struct {
+		routes  []netconf.Route
+		address string
+		want    netconf.Route
+	}{
+		{[]netconf.Route{v6, v4}, "192.0.2.9", v4},
+		{[]netconf.Route{ours, v6}, "2001:db8::42", v6},
+		{[]netconf.Route{v4}, "192.0.2.9", v4},
+	} {
+		calls := 0
+		tun := system.Tunnel{
+			Routes: func() ([]netconf.Route, error) { return tc.routes, nil },
+			Lookup: func(name string) ([]net.IP, error) {
+				calls++
+				if name != host {
+					t.Fatal("unexpected lookup")
+				}
+				return []net.IP{nil, net.ParseIP("2001:db8::42"), net.ParseIP("192.0.2.9"), net.ParseIP("192.0.2.10")}, nil
+			},
+		}
+		n := tokyo.Node
+		n.Address = host
+		n.Security.Type, n.Security.SNI = "tls", ""
+		n.Transport.Type, n.Transport.Authority = "grpc", ""
+		got, route, err := tun.ResolveUpstream(n, "utun7")
+		if err != nil || calls != 1 || route != tc.want || got.Address != tc.address || got.Security.SNI != host || got.Transport.Authority != host {
+			t.Fatalf("selected %s over %s, lookups=%d, err=%v", got.Address, route.Interface, calls, err)
+		}
+	}
+}

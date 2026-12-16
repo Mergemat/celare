@@ -81,6 +81,25 @@ struct ContinuitySetupViewTests {
         #expect(fixture.read("retry")?.contains("--full-tunnel") == true)
     }
 
+    @Test func savedProfileConflictShowsOriginalSettingsWithoutChangingThem() async throws {
+        let fixture = try Fixture()
+        defer { fixture.clean() }
+        try fixture.helper("echo '[error:profile_taken]'\nexit 1")
+        let pairing = try makePairing(fixture)
+        pairing.form.target = "test"
+        pairing.form.port = "9443"
+        pairing.start()
+        await pairing.task?.value
+        guard case .failed(let failure) = pairing.stage else {
+            Issue.record("Expected a profile conflict")
+            return
+        }
+        #expect(failure.code == "profile_taken" && pairing.advanced)
+        #expect(failure.hint?.contains("Gateway port and Access") == true)
+        #expect(pairing.form.port == "9443" && !pairing.form.allPorts)
+        #expect(pairing.form.profile == "My VPS" && fixture.read("calls") == nil)
+    }
+
     @Test func aReadyHelperCannotHideASavedRoutingMismatch() async throws {
         let fixture = try Fixture()
         defer { fixture.clean() }

@@ -96,18 +96,29 @@ func TestCaptureWatcherKeepsRequestedSession(t *testing.T) {
 			}
 		}
 		check(5*time.Second, "")
+		assertWarnings(t, d)
 		check(5*time.Second, system.CaptureRoutesMissing)
 		check(time.Minute, system.CaptureRoutesMissing)
+		issue.Store(system.CaptureWarning("unknown"))
+		check(10*time.Second, system.CaptureRoutesMissing)
+		assertWarnings(t, d, "routes_missing")
 		issue.Store(system.CaptureWarning(""))
 		check(5*time.Second, "")
+		issue.Store(system.CaptureDNSChanged)
+		check(10*time.Second, system.CaptureDNSChanged)
+		issue.Store(system.CaptureWarning(""))
+		check(5*time.Second, "")
+		assertWarnings(t, d, "routes_missing", "capture_cleared", "dns_changed", "capture_cleared")
 		issue.Store(system.CaptureTunnelMissing)
 		check(10*time.Second, system.CaptureTunnelMissing)
 		if _, err := d.Apply(ctx, daemon.Request{Action: daemon.Disconnect}); err != nil {
 			t.Fatal(err)
 		}
 		last := checks.Load()
+		assertWarnings(t, d, "routes_missing", "capture_cleared", "dns_changed", "capture_cleared", "tun_missing")
 		time.Sleep(time.Minute)
 		synctest.Wait()
+		assertWarnings(t, d, "routes_missing", "capture_cleared", "dns_changed", "capture_cleared", "tun_missing")
 		if _, tun, warning := tunnel.RuntimeInfo(); tun != "" || warning != "" || checks.Load() != last || starts.Load() != 1 || d.Current() != nil || d.Recovery() != nil {
 			t.Fatalf("disconnected tunnel retained state: status %+v, checks %d, starts %d", d.Tunnel(), checks.Load(), starts.Load())
 		}

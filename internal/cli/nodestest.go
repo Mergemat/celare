@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"sort"
@@ -20,6 +21,21 @@ type testResult struct {
 	Node      string `json:"node"`
 	Interface string `json:"interface,omitempty"`
 	probe.Result
+}
+
+// Only route selection can establish that a local IP family is missing.
+// Never infer a cause from a timeout or a server-provided error string.
+func routeFailure(err error) probe.Result {
+	result := probe.Result{Error: err.Error()}
+	switch {
+	case errors.Is(err, system.ErrNoIPv4Route):
+		result.Reason = "no_ipv4_route"
+	case errors.Is(err, system.ErrNoIPv6Route):
+		result.Reason = "no_ipv6_route"
+	case errors.Is(err, system.ErrNoDefaultRoute):
+		result.Reason = "no_default_route"
+	}
+	return result
 }
 
 func (a *app) nodesTestCmd() *cobra.Command {
@@ -79,7 +95,7 @@ It skips the test if the saved profile is no longer the active one.`,
 					defer func() { <-sem }()
 					n, up, err := (&system.Tunnel{}).ResolveUpstream(e.Node, ours)
 					if err != nil {
-						results[i] = testResult{Node: e.Name, Result: probe.Result{Error: err.Error()}}
+						results[i] = testResult{Node: e.Name, Result: routeFailure(err)}
 						return
 					}
 					e.Node = n

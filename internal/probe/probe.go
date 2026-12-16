@@ -24,6 +24,7 @@ const DefaultURL = "https://www.gstatic.com/generate_204"
 type Result struct {
 	OK        bool    `json:"ok"`
 	TimedOut  bool    `json:"timedOut,omitempty"`
+	Reason    string  `json:"reason,omitempty"`
 	LatencyMs int64   `json:"latencyMs,omitempty"`
 	HeadersMs int64   `json:"headersMs,omitempty"`
 	Status    int     `json:"status,omitempty"`

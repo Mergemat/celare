@@ -522,7 +522,7 @@ func runDaemon(ctx context.Context, configDir string, owner int, socket string) 
 		StatePath: filepath.Join(supportDir, "state.json"),
 		System: func() *api.SystemInfo {
 			iface, tun, warning := tunnel.RuntimeInfo()
-			return &api.SystemInfo{Interface: iface, Tun: tun, CaptureWarning: string(warning), Continuity: stats.Snapshot()}
+			return &api.SystemInfo{Interface: iface, Tun: tun, CaptureWarning: string(warning), RecentWarnings: d.RecentWarnings(), Continuity: stats.Snapshot()}
 		},
 	}
 	if err := srv.Resume(ctx); err != nil {
@@ -553,13 +553,25 @@ func watchTunnel(ctx context.Context, d *daemon.Daemon, t *system.Tunnel, engine
 	tick := time.NewTicker(5 * time.Second)
 	defer tick.Stop()
 	var delay restartDelay
-	var previous *daemon.Spec
+	var previous, recovering *daemon.Spec
 	var retry <-chan time.Time
 	var observed system.UplinkChange
 	for {
 		// An exit or a failed start leaves a target even after Stop has
 		// detached the session. Keep polling for changes during backoff.
 		target := d.Recovery()
+		if target != nil && target != recovering {
+			d.NoteWarning("reconnecting")
+		} else if target == nil && recovering != nil {
+			// An explicit disconnect or a different profile can also end
+			// retries. Only the same requested session counts as restarted.
+			if d.Current() == recovering {
+				d.NoteWarning("session_restarted")
+			} else {
+				d.NoteWarning("retries_ended")
+			}
+		}
+		recovering = target
 		if target == nil {
 			retry = nil
 		} else {
@@ -596,16 +608,27 @@ func watchTunnel(ctx context.Context, d *daemon.Daemon, t *system.Tunnel, engine
 			observed = system.UplinkChange{}
 			continue
 		}
-		t.PollCapture()
+		if warning, changed := t.PollCapture(); changed {
+			if warning == "" {
+				d.NoteWarning("capture_cleared")
+			} else {
+				d.NoteWarning(string(warning))
+			}
+		}
 		change := t.UplinkChange(current.Node)
 		if !change.Ready(observed) {
 			observed = change
 			continue
 		}
 		observed = system.UplinkChange{}
-		if err := d.Restart("upstream route changed", func() bool {
+		if err := d.RestartObserved("upstream route changed", func() bool {
 			// The route or session can change while waiting for another operation.
 			return ctx.Err() == nil && d.Current() == current && t.UplinkChange(current.Node) == change
+		}, func() {
+			// A successful handoff can begin and end in this single call.
+			// Keep this separate from the retry timer's previous target.
+			recovering = current
+			d.NoteWarning("reconnecting")
 		}); err != nil && !errors.Is(err, context.Canceled) {
 			log.Print("restart after network change failed, check celare status")
 		}

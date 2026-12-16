@@ -132,6 +132,10 @@ func (a *app) warnStaleDaemon(cmd *cobra.Command) {
 	if top.Name() == "service" || top.Name() == "doctor" {
 		return
 	}
+	// History is a closed, shareable set of codes. Do not add free-form version text.
+	if history, _ := top.Flags().GetBool("history"); top.Name() == "status" && history {
+		return
+	}
 	ctx, cancel := context.WithTimeout(cmd.Context(), time.Second)
 	defer cancel()
 	t, err := a.client().Tunnel(ctx)
