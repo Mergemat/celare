@@ -620,3 +620,21 @@ func TestPortRuleThatCatchesTheDNSServerWarns(t *testing.T) {
 		t.Errorf("warnings %q, want one saying the rule blocks 8.8.8.8", env.Warnings)
 	}
 }
+
+func TestPlannedConnectionPreservesSafetyChecks(t *testing.T) {
+	h := newHarness(t)
+	const name = "--json"
+	code, env := h.runJSON("nodes", "add", "trojan://demo@192.0.2.4:443?security=tls&sni=demo.test#"+name)
+	if code != 0 {
+		t.Fatalf("add: %v", env)
+	}
+	code, raw, _ := h.run("connect", "--json", "--dry-run", "--confirm", "30s", "--", name)
+	if code != 0 || json.Unmarshal([]byte(raw), &env) != nil || len(env.Next) != 1 || env.Next[0] != "celare connect --confirm 30s -- --json" {
+		t.Fatalf("bad plan: %s", raw)
+	}
+	code, raw, _ = h.run("connect", "--json", "--dry-run", "--probe", "https://example.test/private?token=secret", "--", name)
+	env = envelope{}
+	if code != 0 || json.Unmarshal([]byte(raw), &env) != nil || len(env.Next) != 0 || strings.Contains(raw, "secret") || strings.Contains(raw, "private") {
+		t.Fatal("the plan exposed or dropped a safeguard")
+	}
+}

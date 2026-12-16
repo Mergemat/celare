@@ -47,10 +47,11 @@ type Tunnel struct {
 	CanReach    func(host string, port int, iface string) error
 	RestorePath string
 	// Native system operations, replaceable in tests.
-	Routes      func() ([]netconf.Route, error)
-	Interfaces  func() ([]string, error)
-	ChangeRoute func(add bool, route RouteSpec) error
-	SetDNS      func(enabled bool) error
+	Routes         func() ([]netconf.Route, error)
+	Interfaces     func() ([]string, error)
+	ChangeRoute    func(add bool, route RouteSpec) error
+	SetDNS         func(enabled bool) error
+	InspectCapture func(tun string) CaptureWarning
 	// Logf, if set, gets a line per start and stop saying where the time
 	// went.
 	Logf func(format string, args ...any)
@@ -75,7 +76,8 @@ type session struct {
 	ScopedRoute *RouteSpec `json:"scopedRoute,omitempty"`
 	engine      Engine
 	// The selected route is only needed by the running session's watcher.
-	uplink netconf.Route
+	uplink                      netconf.Route
+	lastCapture, captureWarning CaptureWarning
 }
 
 // Exec runs a command for real.

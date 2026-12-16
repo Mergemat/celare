@@ -131,8 +131,15 @@ split rules. Both commands refuse to overwrite existing settings.
 
 ## Recovery and privacy
 
-Opening the menu can measure the active server at most once every ten minutes.
-Importing a subscription contacts its provider. The app does not probe the servers
+Opening the menu can refresh a stale measurement of the active profile.
+Before contacting any server, the CLI compares the loaded profile and rules
+with the running session over the local socket. This also catches a replaced
+subscription entry with the same name. If the session is changing, the
+service is older or the match fails, the menu keeps its previous result.
+The comparison is a snapshot. DNS and external key files can still change.
+
+Use `celare nodes test --active-only -- NAME` for the same check. It returns
+an empty results list when skipped. Importing a subscription contacts its provider. The app does not probe the servers
 in that subscription on import. Use the gauge to measure every saved server.
 These measurements reach each server through your ordinary network.
 
@@ -142,6 +149,24 @@ two Wi-Fi networks can keep the same Mac interface. Celare watches for a changed
 gateway or address family on two consecutive checks, five seconds apart.
 A change that keeps the interface, address family and gateway unchanged can go
 unnoticed. While reconnecting, traffic may use the ordinary network.
+
+Celare checks the tunnel interface, both halves of the IPv4 and IPv6 routing
+tables and its temporary DNS entry every five seconds. Two matching failures
+show a warning in the menu and in `celare status`. The session stays available
+for Disconnect. In JSON, `state` describes the session and
+`system.captureWarning` reports the problem. The checks send no traffic.
+They cannot tell which route or resolver every app uses. There is no kill switch.
+
+A trial checks these settings again before **Keep** and on both sides of a
+`--probe` request. Use a final URL that responds without a redirect. An HTTP
+response verifies reachability for custom URLs, including a response like 401.
+The built-in check requires HTTP 204. Both the menu and `celare nodes test`
+allow ten seconds for a fresh request, including handshake time. The number
+in the menu measures time to response headers through a new connection.
+It includes the destination's response time. The check cannot verify the
+content or exit IP. A failed verification rolls back a probe or
+leaves the trial timer running. The history keeps the URL origin only.
+A failed custom check never triggers a second probe to the built-in URL.
 
 ## Local setup
 

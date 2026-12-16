@@ -159,7 +159,7 @@ func (a *app) nodesShowCmd() *cobra.Command {
 				if e.FullTunnel {
 					data["fullTunnel"] = true
 				}
-				return a.ok(data, func(w io.Writer) { printJSON(w, data) }, "celare connect "+quoteArg(e.Name))
+				return a.ok(data, func(w io.Writer) { printJSON(w, data) }, "celare connect -- "+quoteArg(e.Name))
 			}
 			return failure("node_not_found", fmt.Sprintf("no node named %q", args[0]), "run `celare nodes list` for the names")
 		},
@@ -217,7 +217,7 @@ this choice.`,
 				if fullTunnel {
 					fmt.Fprintln(w, "  full tunnel · no global rules · DNS over HTTPS via 1.1.1.1")
 				}
-			}, "celare connect "+quoteArg(name)+" --confirm 30s")
+			}, "celare connect --confirm 30s -- "+quoteArg(name))
 		},
 	}
 	cmd.Flags().StringVar(&name, "name", "", "node name (default: the link's #fragment)")

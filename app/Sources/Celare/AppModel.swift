@@ -75,7 +75,9 @@ final class AppModel {
     var phase: Phase {
         if serviceMissing { return .needsService }
         if let statusError { return .broken(statusError) }
-        guard tunnel != nil, nodesLoaded else { return .loading }
+        guard let tunnel, nodesLoaded else { return .loading }
+        // A removed profile can still own a session or a rollback timer.
+        if tunnel.hasSession || tunnel.isRecovering || tunnel.pending != nil { return .ready }
         return nodes.isEmpty ? .needsNodes : .ready
     }
 
@@ -233,9 +235,9 @@ final class AppModel {
         for link in links {
             do {
                 if link.hasPrefix("http://") || link.hasPrefix("https://") {
-                    _ = try await cli.run(["subs", "add", subscriptionName(for: link), link], as: Ignored.self)
+                    _ = try await cli.run(["subs", "add", "--", subscriptionName(for: link), link], as: Ignored.self)
                 } else {
-                    _ = try await cli.run(["nodes", "add", link], as: Ignored.self)
+                    _ = try await cli.run(["nodes", "add", "--", link], as: Ignored.self)
                 }
                 await refreshNodes()
             } catch let f as CLI.Failure {
@@ -268,7 +270,7 @@ final class AppModel {
     /// A manual pick also takes over a pending Connect request.
     func choose(_ node: String) async {
         chosen = node
-        guard waitingForNode || tunnel?.isRecovering == true || (tunnel?.isUp == true && tunnel?.node != node) else { return }
+        guard waitingForNode || tunnel?.isRecovering == true || (tunnel?.hasSession == true && tunnel?.node != node) else { return }
         await connect(node)
     }
 
@@ -285,7 +287,7 @@ final class AppModel {
         chosen = target
         connecting = target
         defer { connecting = nil }
-        await perform("Connecting…", ["connect", target, "--probe", "https://www.gstatic.com/generate_204"])
+        await perform("Connecting…", ["connect", "--probe", "https://www.gstatic.com/generate_204", "--", target])
     }
 
     func disconnect() async { await perform("Disconnecting…", ["disconnect"]) }
@@ -298,12 +300,13 @@ final class AppModel {
         guard phase == .ready, connecting == nil, let tunnel, tunnel.isUp, tunnel.pending == nil,
               let active = nodes.first(where: { $0.name == tunnel.node }) else { return }
         if let last = measuredAt[active], now.timeIntervalSince(last) < Self.staleAfter { return }
-        await testNodes([active.name])
+        guard busy == nil, testingNodes.insert(active.name).inserted else { return }
+        await measure(active, activeOnly: true)
     }
 
     /// The daemon may be running a different revision of a saved profile.
     func skipsRules(for name: String) -> Bool {
-        if let tunnel, tunnel.isUp, tunnel.node == name {
+        if let tunnel, tunnel.hasSession, tunnel.node == name {
             return tunnel.fullTunnel == true
         }
         if let pending = tunnel?.pending?.to, pending.node == name {
@@ -343,10 +346,10 @@ final class AppModel {
         }
     }
 
-    private func measure(_ node: NodeView) async {
-        let result = await cli.testNode(node.name)
+    private func measure(_ node: NodeView, activeOnly: Bool = false) async {
+        let result = await cli.testNode(node.name, activeOnly: activeOnly)
         testingNodes.remove(node.name)
-        if nodes.contains(node), result.node == node.name {
+        if let result, nodes.contains(node), result.node == node.name {
             measuredAt[node] = .now
             latency[node.name] = result
         }
@@ -370,7 +373,7 @@ final class AppModel {
         busy = "Updating…"
         let before = nodes.count
         do {
-            _ = try await cli.run(["subs", "update"] + only, as: Ignored.self)
+            _ = try await cli.run(["subs", "update", "--"] + only, as: Ignored.self)
             error = nil
         } catch let failure as CLI.Failure {
             error = failure
@@ -389,10 +392,10 @@ final class AppModel {
         do {
             switch removal {
             case .node(let name):
-                _ = try await cli.run(["nodes", "remove", name], as: Ignored.self)
+                _ = try await cli.run(["nodes", "remove", "--", name], as: Ignored.self)
                 say("Removed \(name)")
             case .subscription(let name):
-                _ = try await cli.run(["subs", "remove", name], as: Ignored.self)
+                _ = try await cli.run(["subs", "remove", "--", name], as: Ignored.self)
                 say("Removed \(name)")
             }
             error = nil

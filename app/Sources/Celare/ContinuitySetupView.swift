@@ -409,7 +409,7 @@ struct ContinuitySetupView: View {
                 .accessibilityHidden(true)
             headline(paired ? "“\(pairing.form.profile)” is ready" : "Finish pairing in Terminal")
             if paired {
-                detail(pairing.model.tunnel?.isUp == true
+                detail(pairing.model.tunnel?.hasSession == true
                        ? "HTTPS passed. Select this profile to switch VPNs immediately."
                        : "HTTPS passed. Select this profile and click Connect.")
             } else {

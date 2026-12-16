@@ -47,9 +47,10 @@ type Tunnel struct {
 // SystemInfo is the machine-level side of the tunnel.
 type SystemInfo struct {
 	// Interface is the physical interface the tunnel is bound to.
-	Interface  string               `json:"interface,omitempty"`
-	Tun        string               `json:"tun,omitempty"`
-	Continuity *packetstats.Summary `json:"continuity,omitempty"`
+	Interface      string               `json:"interface,omitempty"`
+	Tun            string               `json:"tun,omitempty"`
+	CaptureWarning string               `json:"captureWarning,omitempty"`
+	Continuity     *packetstats.Summary `json:"continuity,omitempty"`
 }
 
 // Error is every failure the API returns. Code is stable; branch on it.

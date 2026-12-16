@@ -11,6 +11,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -140,12 +142,16 @@ type Event struct {
 
 // Errors callers can branch on.
 var (
-	ErrPending        = errors.New("a change is pending")
-	ErrNothingPending = errors.New("no change is pending")
-	ErrNotPending     = errors.New("change is not pending")
-	ErrNotFound       = errors.New("no such change")
-	ErrProbeFailed    = errors.New("traffic check failed")
-	ErrStartFailed    = errors.New("tunnel failed to start")
+	ErrPending            = errors.New("a change is pending")
+	ErrNothingPending     = errors.New("no change is pending")
+	ErrNotPending         = errors.New("change is not pending")
+	ErrNotFound           = errors.New("no such change")
+	ErrProbeFailed        = errors.New("traffic check failed")
+	ErrCaptureUnavailable = errors.New("tunnel settings could not be verified")
+	ErrProbeWithoutTunnel = errors.New("traffic checks need a VPN connection")
+	ErrProbeTarget        = errors.New("check target failed")
+	ErrProbeURL           = errors.New("traffic checks need an absolute HTTP or HTTPS URL")
+	ErrStartFailed        = errors.New("tunnel failed to start")
 )
 
 const (
@@ -228,13 +234,27 @@ func (d *Daemon) apply(ctx context.Context, r Request, resume bool) (Change, err
 	pending, previous := d.pending, d.requestedLocked()
 	d.mu.Unlock()
 
+	// Only the origin belongs in change history. Keep the full request,
+	// including any token in its path or query, local to this operation.
+	var origin string
+	if r.Probe != "" {
+		if r.Spec == nil || r.Action == Disconnect {
+			return Change{}, ErrProbeWithoutTunnel
+		}
+		u, err := url.Parse(r.Probe)
+		if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") {
+			return Change{}, ErrProbeURL
+		}
+		origin = u.Scheme + "://" + u.Host
+	}
+
 	c := &Change{
 		ID:        newID(),
 		Action:    r.Action,
 		From:      endpoint(previous),
 		To:        endpoint(r.Spec),
 		Diff:      diffSpecs(previous, r.Spec),
-		Probe:     r.Probe,
+		Probe:     origin,
 		CreatedAt: d.clock.Now(),
 		from:      previous,
 		to:        r.Spec,
@@ -266,16 +286,24 @@ func (d *Daemon) apply(ctx context.Context, r Request, resume bool) (Change, err
 		// The check runs to the end even if the caller hangs up: giving up
 		// early would revert a tunnel that works.
 		pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), probeTimeout)
+		captureErr := d.verifyTrial(r.Spec)
 		var err error
-		if r.Spec == nil || d.Current() == r.Spec {
+		if captureErr == nil {
 			err = d.prober.Probe(pctx, r.Probe)
+			// Even when the fetch failed, distinguish local capture loss
+			// from a server failure before considering any diagnostics.
+			captureErr = d.verifyTrial(r.Spec)
 		}
 		cancel()
-		if err == nil && r.Spec != nil && d.Current() != r.Spec {
-			err = errors.New("the engine exited during the traffic check")
+		if captureErr != nil {
+			err = fmt.Errorf("%w: %s", ErrCaptureUnavailable, captureErr)
+		} else if err != nil {
+			if safe := strings.ReplaceAll(err.Error(), r.Probe, origin); safe != err.Error() {
+				err = errors.New(safe)
+			}
 		}
 		if err != nil {
-			probeErr := fmt.Errorf("%w: nothing got through %s (%v, fetching %s)", ErrProbeFailed, describe(r.Spec), err, r.Probe)
+			probeErr := fmt.Errorf("%w for %s (%w)", ErrProbeFailed, describe(r.Spec), err)
 			if err := d.rollback(c, probeErr.Error()); err != nil {
 				return *c, errors.Join(probeErr, err)
 			}
@@ -446,6 +474,21 @@ func (d *Daemon) resolvePending(id string) (*Change, error) {
 	return nil, fmt.Errorf("%w: %s; run `celare changes` for recent ids", ErrNotFound, id)
 }
 
+// verifyTrial runs under op. An HTTP response can arrive through the
+// ordinary network if the VPN loses its routes during the request.
+func (d *Daemon) verifyTrial(spec *Spec) error {
+	if spec == nil {
+		return nil
+	}
+	if d.Current() != spec {
+		return errors.New("the tunnel is down")
+	}
+	if checker, ok := d.tunnel.(interface{ VerifyCapture() error }); ok {
+		return checker.VerifyCapture()
+	}
+	return nil
+}
+
 // Confirm keeps a pending change. id "" means whichever is pending.
 func (d *Daemon) Confirm(id string) (Change, error) {
 	d.op.Lock()
@@ -456,8 +499,11 @@ func (d *Daemon) Confirm(id string) (Change, error) {
 	}
 	// A restart can lose a provisional tunnel. Leave its rollback timer
 	// armed instead of committing a connection that no longer exists.
-	if c.to != nil && d.Current() != c.to {
-		return Change{}, fmt.Errorf("%w: cannot confirm %s because the tunnel is down; rollback is still pending", ErrStartFailed, c.ID)
+	if err := d.verifyTrial(c.to); err != nil {
+		return Change{}, fmt.Errorf("%w: cannot confirm %s (%v). Rollback is still pending", ErrStartFailed, c.ID, err)
+	}
+	if !d.clock.Now().Before(*c.Deadline) {
+		return Change{}, fmt.Errorf("%w: deadline elapsed for %s", ErrNotPending, c.ID)
 	}
 	c.stop()
 	d.settle(c, Committed, "", fmt.Sprintf("%s confirmed; %s kept", c.ID, describe(c.to)))
@@ -535,6 +581,20 @@ func (d *Daemon) snapshot() (st TunnelState, current, recovery *Spec) {
 		st.State, st.Node, st.FullTunnel = "up", current.NodeName, current.FullTunnel
 	}
 	return st, current, recovery
+}
+
+// ProbeCandidate skips a busy transition (including uncommitted traffic
+// checks), pending confirmation, recovery, engine failure or capture fault.
+func (d *Daemon) ProbeCandidate() *Spec {
+	if !d.op.TryLock() {
+		return nil
+	}
+	defer d.op.Unlock()
+	state, spec, _ := d.snapshot()
+	if spec == nil || state.Pending != nil || d.verifyTrial(spec) != nil {
+		return nil
+	}
+	return spec
 }
 
 // Current returns the running spec, nil when down.

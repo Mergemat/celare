@@ -10,26 +10,28 @@ extension CLI {
         return queue
     }()
 
-    func testNode(_ name: String) async -> TestResult {
+    func testNode(_ name: String, activeOnly: Bool = false) async -> TestResult? {
         await withCheckedContinuation { continuation in
             Self.probes.addOperation {
-                continuation.resume(returning: testNodeSync(name))
+                continuation.resume(returning: testNodeSync(name, activeOnly: activeOnly))
             }
         }
     }
 
-    private func testNodeSync(_ name: String) -> TestResult {
+    private func testNodeSync(_ name: String, activeOnly: Bool) -> TestResult? {
         struct Tests: Decodable { let results: [TestResult] }
         do {
-            let tests: Tests = try runSync(["nodes", "test", name])
-            guard let result = tests.results.first else {
+            let options = activeOnly ? ["--active-only"] : []
+            let tests: Tests = try runSync(["nodes", "test"] + options + ["--", name])
+            guard tests.results.count == 1, let result = tests.results.first, result.node == name else {
                 throw Failure(code: "empty", message: "No test result for \(name)", hint: nil)
             }
             return result
-        } catch let failure as Failure {
-            return TestResult(node: name, ok: false, latencyMs: nil, error: failure.message)
         } catch {
-            return TestResult(node: name, ok: false, latencyMs: nil, error: error.localizedDescription)
+            // A skipped automatic test or older CLI must leave prior measurements intact.
+            if activeOnly { return nil }
+            let message = (error as? Failure)?.message ?? error.localizedDescription
+            return TestResult(node: name, ok: false, latencyMs: nil, error: message)
         }
     }
 }

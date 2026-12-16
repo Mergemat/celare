@@ -90,12 +90,14 @@ struct MenuView: View {
         if model.waitingForNode { return "Waiting for a reply…" }
         if let busy = model.busy, ["Disconnecting…", "Keeping…", "Reverting…"].contains(busy) { return busy }
         if model.tunnel?.isRecovering == true { return "Reconnecting…" }
+        if let warning = model.tunnel?.captureWarning { return warning }
         if model.tunnel?.pending != nil { return "Waiting for you" }
         return isUp ? "Connected" : "Not connected"
     }
 
     private var stateColor: Color {
-        if model.connecting != nil || model.tunnel?.pending != nil || model.tunnel?.isRecovering == true { return .orange }
+        if model.connecting != nil || model.tunnel?.pending != nil || model.tunnel?.isRecovering == true
+            || model.tunnel?.captureWarning != nil { return .orange }
         return isUp ? Palette.blueDot : Color.secondary.opacity(0.5)
     }
 
@@ -123,9 +125,10 @@ struct MenuView: View {
                     HStack(alignment: .firstTextBaseline) {
                         title(node?.shortName ?? name).lineLimit(1).help(name)
                         Spacer(minLength: 5)
-                        if model.skipsRules(for: name) {
+                        if model.tunnel?.captureWarning == nil && model.skipsRules(for: name) {
                             routingInfo
-                        } else if model.tunnel?.isRecovering != true, let test = model.latency[name], test.ok, let ms = test.latencyMs {
+                        } else if model.tunnel?.isRecovering != true, model.tunnel?.captureWarning == nil,
+                                  let test = model.latency[name], test.ok, let ms = test.latencyMs {
                             Text("\(ms) ms").font(.mono).foregroundStyle(Palette.muted).fixedSize()
                                 .accessibilityLabel("\(ms) milliseconds")
                         }
@@ -141,7 +144,7 @@ struct MenuView: View {
                 } else {
                     title("First available node")
                 }
-                if model.tunnel?.isRecovering == true {
+                if model.tunnel?.isRecovering == true || model.tunnel?.captureWarning != nil {
                     caption("Traffic may go outside the VPN.")
                 }
             }
@@ -177,7 +180,7 @@ struct MenuView: View {
     /// connects to, if one is known yet.
     private var shownNode: String? {
         if let name = model.connecting { return name }
-        if isUp, let name = model.tunnel?.node { return name }
+        if model.tunnel?.hasSession == true, let name = model.tunnel?.node { return name }
         if let tunnel = model.tunnel, tunnel.isRecovering { return tunnel.pending?.to?.node ?? tunnel.lastNode }
         return model.connectTarget
     }
@@ -250,7 +253,7 @@ struct MenuView: View {
             } else if model.tunnel?.isRecovering == true {
                 Button { Task { await model.disconnect() } } label: { Label("Stop reconnecting", systemImage: "xmark") }
                     .disabled(model.busy != nil)
-            } else if isUp {
+            } else if model.tunnel?.hasSession == true {
                 Button { Task { await model.disconnect() } } label: { Label("Disconnect", systemImage: "power") }
                     .disabled(model.busy != nil)
             } else if model.waitingForNode {

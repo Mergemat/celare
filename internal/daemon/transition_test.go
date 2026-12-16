@@ -2,6 +2,7 @@ package daemon_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -395,5 +396,90 @@ func TestExitSampleCannotResurrectDisconnectedStatus(t *testing.T) {
 	close(tun.resume)
 	if s := <-status; s.State != "down" || s.Recovering || s.Node != "" {
 		t.Fatalf("stale status after disconnect: %+v", s)
+	}
+}
+
+type trialTunnel struct {
+	fakeTunnel
+	capture func() error
+}
+
+func (t *trialTunnel) VerifyCapture() error { return t.capture() }
+
+func TestCaptureDuringTrial(t *testing.T) {
+	for _, stage := range []string{"before probe", "after probe", "on confirm", "deadline during verification"} {
+		t.Run(stage, func(t *testing.T) {
+			clock := &fakeClock{}
+			checks, probes := 0, 0
+			tun := &trialTunnel{capture: func() error {
+				checks++
+				if stage == "deadline during verification" && checks == 3 {
+					clock.now = clock.now.Add(time.Second)
+				}
+				if stage == "before probe" || stage == "after probe" && checks == 2 || stage == "on confirm" && checks == 3 {
+					return errors.New("routes missing")
+				}
+				return nil
+			}}
+			d := daemon.New(tun, clock, probeFunc(func(context.Context, string) error {
+				probes++
+				return nil
+			}))
+			connect(t, d, daemon.Request{Action: daemon.Connect, Spec: spec("saved")})
+			c, err := d.Apply(t.Context(), daemon.Request{Action: daemon.Connect, Spec: spec("trial"),
+				ConfirmWithin: time.Second, Probe: "https://example.test"})
+			if stage == "before probe" || stage == "after probe" {
+				if !errors.Is(err, daemon.ErrProbeFailed) || c.State != daemon.Reverted ||
+					(stage == "before probe" && probes != 0) || (stage == "after probe" && probes != 1) {
+					t.Fatal("unsafe traffic check", probes, c.State, err)
+				}
+			} else {
+				if err != nil || c.State != daemon.Pending || probes != 1 {
+					t.Fatal("failed to begin trial", err)
+				}
+				if _, err := d.Confirm(c.ID); err == nil || d.Tunnel().Pending == nil {
+					t.Fatal("committed a failed or expired trial")
+				}
+				clock.fireAll()
+			}
+			if st := d.Tunnel(); st.Pending != nil || st.Node != "saved" || tun.Running() != "saved" {
+				t.Fatal("original connection was lost")
+			}
+		})
+	}
+}
+
+func TestProbeHistoryKeepsOnlyOrigin(t *testing.T) {
+	const target = "https://user:secret@example.test:8443/secret?token=secret#secret"
+	for _, fail := range []bool{false, true} {
+		tun := &fakeTunnel{}
+		d := daemon.New(tun, &fakeClock{}, probeFunc(func(_ context.Context, got string) error {
+			if got != target {
+				t.Fatal("target lost")
+			}
+			if fail {
+				return errors.New("could not fetch " + got)
+			}
+			return nil
+		}))
+		req := daemon.Request{Action: daemon.Connect, Spec: spec("trial"), Probe: target}
+		for _, dry := range []bool{true, false} {
+			req.DryRun = dry
+			c, err := d.Apply(t.Context(), req)
+			if c.Probe != "https://example.test:8443" || (err != nil) != (fail && !dry) || err != nil && strings.Contains(err.Error(), "secret") {
+				t.Fatal("incorrectly redacted probe")
+			}
+			buf, err := json.Marshal([]any{c, d.Events(0), d.Changes(), d.Tunnel()})
+			if err != nil || strings.Contains(string(buf), "secret") {
+				t.Fatal("retained private URL")
+			}
+		}
+		saved := tun.Running()
+		for _, invalid := range []string{"secret", "https://%zz/secret", "file:///secret", "ftp://example.test/secret"} {
+			req.Probe = invalid
+			if _, err := d.Apply(t.Context(), req); !errors.Is(err, daemon.ErrProbeURL) || strings.Contains(err.Error(), "secret") || tun.Running() != saved {
+				t.Fatal("invalid target changed tunnel or exposed URL")
+			}
+		}
 	}
 }

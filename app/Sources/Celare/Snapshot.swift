@@ -47,12 +47,13 @@ enum Snapshot {
                          expire: Int64(Date().addingTimeInterval(12 * 86400).timeIntervalSince1970)))]
         func tunnel(up: Bool, last: String? = "main/Tokyo", pending: Change? = nil) -> Tunnel {
             Tunnel(state: up ? "up" : "down", node: up ? "main/Tokyo" : nil, since: Date().addingTimeInterval(-1940),
-                   pending: pending, version: nil, lastNode: last, system: SystemInfo(interface: up ? "en0" : nil, tun: nil))
+                   pending: pending, version: nil, lastNode: last, system: SystemInfo(interface: up ? "en0" : nil, tun: nil,
+                        captureWarning: ["warning", "warning-pending"].contains(scenario) ? "routes_missing" : nil))
         }
         let measured = [
             "main/Tokyo": TestResult(node: "main/Tokyo", ok: true, latencyMs: 142, error: nil),
             "main/Osaka": TestResult(node: "main/Osaka", ok: true, latencyMs: 388, error: nil),
-            "home": TestResult(node: "home", ok: false, latencyMs: nil, error: "timeout"),
+            "home": TestResult(node: "home", ok: false, latencyMs: nil, error: "timeout", timedOut: true),
         ]
         model.nodesLoaded = true
         switch scenario {
@@ -120,7 +121,7 @@ enum Snapshot {
             model.nodes = nodes
             model.error = CLI.Failure(code: "probe_failed", message: "main/Osaka didn't pass traffic, so celare went back",
                                       hint: "Try another node, or measure them all.")
-        case "pending":
+        case "pending", "warning-pending":
             model.tunnel = tunnel(up: true, pending: Change(id: "c1a2b3", action: "connect", state: "pending",
                 from: Endpoint(node: "main/Osaka"), to: Endpoint(node: "main/Tokyo"), createdAt: Date().addingTimeInterval(-36), deadline: Date().addingTimeInterval(24), reason: nil))
             model.nodes = nodes

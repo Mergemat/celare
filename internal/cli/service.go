@@ -435,7 +435,12 @@ type systemProbe struct{}
 func (systemProbe) Probe(ctx context.Context, url string) error {
 	start := time.Now()
 	err := probe.System(ctx, url)
-	log.Printf("traffic check %s: %v", time.Since(start).Round(time.Millisecond), err)
+	log.Printf("traffic check %s, success=%t", time.Since(start).Round(time.Millisecond), err == nil)
+	// A custom URL doesn't grant permission to contact another endpoint.
+	// A response from the built-in one already proves reachability.
+	if _, answered := err.(probe.ResponseError); err != nil && (url != probe.DefaultURL || answered) {
+		return fmt.Errorf("%w: %s", daemon.ErrProbeTarget, err)
+	}
 	return err
 }
 
@@ -488,13 +493,14 @@ func runDaemon(ctx context.Context, configDir string, owner int, socket string) 
 			}
 			return engines.Start(cfg)
 		},
-		XrayLog:     filepath.Join(filepath.Dir(logPath), "xray.log"),
-		Lookup:      func(host string) ([]net.IP, error) { return net.LookupIP(host) },
-		CanReach:    system.DialBound,
-		RestorePath: filepath.Join(supportDir, "restore.json"),
-		Routes:      system.DefaultRoutes,
-		Interfaces:  system.InterfaceNames,
-		Logf:        log.Printf,
+		XrayLog:        filepath.Join(filepath.Dir(logPath), "xray.log"),
+		Lookup:         func(host string) ([]net.IP, error) { return net.LookupIP(host) },
+		CanReach:       system.DialBound,
+		RestorePath:    filepath.Join(supportDir, "restore.json"),
+		Routes:         system.DefaultRoutes,
+		InspectCapture: system.InspectCapture,
+		Interfaces:     system.InterfaceNames,
+		Logf:           log.Printf,
 	}
 	engineExits := make(chan struct{}, 1)
 	tunnel.OnEngineExit = func() {
@@ -515,7 +521,8 @@ func runDaemon(ctx context.Context, configDir string, owner int, socket string) 
 		ConfigDir: configDir,
 		StatePath: filepath.Join(supportDir, "state.json"),
 		System: func() *api.SystemInfo {
-			return &api.SystemInfo{Interface: tunnel.Interface(), Tun: tunnel.TunName(), Continuity: stats.Snapshot()}
+			iface, tun, warning := tunnel.RuntimeInfo()
+			return &api.SystemInfo{Interface: iface, Tun: tun, CaptureWarning: string(warning), Continuity: stats.Snapshot()}
 		},
 	}
 	if err := srv.Resume(ctx); err != nil {
@@ -589,6 +596,7 @@ func watchTunnel(ctx context.Context, d *daemon.Daemon, t *system.Tunnel, engine
 			observed = system.UplinkChange{}
 			continue
 		}
+		t.PollCapture()
 		change := t.UplinkChange(current.Node)
 		if !change.Ready(observed) {
 			observed = change

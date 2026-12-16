@@ -148,7 +148,7 @@ struct NodeRow: View {
         if model.downloading == node.name {
             Text("Testing…").font(.mono).foregroundStyle(.secondary)
         } else if let result {
-            Text(result.ok ? "\(result.latencyMs ?? 0) ms" : "No reply")
+            Text(result.label)
                 .font(.mono)
                 .foregroundStyle(chosen && result.ok ? Palette.blue : fastest ? Palette.ink : Palette.muted)
                 // Last time's figure, faded while it's measured again.
@@ -160,6 +160,9 @@ struct NodeRow: View {
 
     private func tooltip(pairing: String?) -> String {
         var lines = [node.name, node.summary, "\(node.address):\(node.port)"]
+        if result?.ok == true {
+            lines.append("Time to the first response through a new connection, including setup")
+        }
         if let pairing {
             lines.append(pairing)
             if result?.ok == true, let latency = result?.latencyMs {

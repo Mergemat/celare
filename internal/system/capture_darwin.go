@@ -1,0 +1,204 @@
+package system
+
+import (
+	"errors"
+	"net"
+	"net/netip"
+	"slices"
+
+	"golang.org/x/net/route"
+	"golang.org/x/sys/unix"
+)
+
+// CaptureWarning describes local configuration only. It does not establish
+// reachability, DNS behavior or which more-specific routes an app may use.
+type CaptureWarning string
+
+const (
+	CaptureTunnelMissing CaptureWarning = "tun_missing"
+	CaptureTunnelDown    CaptureWarning = "tun_down"
+	CaptureRoutesMissing CaptureWarning = "routes_missing"
+	CaptureDNSChanged    CaptureWarning = "dns_changed"
+	captureUnknown       CaptureWarning = "unknown"
+)
+
+// InspectCapture reads the TUN, routing table and our DNS entry. Do not resolve names, probe
+// servers or retain addresses from the routing table.
+func InspectCapture(tun string) CaptureWarning {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return captureUnknown
+	}
+	warning := inspectCapture(tun, ifaces, func() ([]route.Message, error) {
+		b, err := route.FetchRIB(unix.AF_UNSPEC, route.RIBTypeRoute, 0)
+		if err != nil {
+			return nil, err
+		}
+		return route.ParseRIB(route.RIBTypeRoute, b)
+	})
+	if warning != "" && warning != captureUnknown {
+		return warning
+	}
+	if dns := inspectDNS(); dns != "" {
+		return dns
+	}
+	return warning
+}
+
+func inspectCapture(tun string, ifaces []net.Interface, rib func() ([]route.Message, error)) CaptureWarning {
+	if tun == "" || len(ifaces) == 0 {
+		return captureUnknown
+	}
+	i := slices.IndexFunc(ifaces, func(ifi net.Interface) bool { return ifi.Name == tun })
+	if i < 0 {
+		return CaptureTunnelMissing
+	}
+	if ifaces[i].Index <= 0 {
+		return captureUnknown
+	}
+	if ifaces[i].Flags&net.FlagUp == 0 {
+		return CaptureTunnelDown
+	}
+	msgs, err := rib()
+	if err != nil || len(msgs) == 0 {
+		return captureUnknown
+	}
+	missing := tunnelRoutes(tun)
+	valid, uncertain := false, false
+	for _, msg := range msgs {
+		r, ok := msg.(*route.RouteMessage)
+		if !ok || r == nil {
+			continue
+		}
+		// Darwin dumps can include per-route errors for unrelated hosts.
+		// An ambiguous entry must never hide all four valid routes or be
+		// the sole reason to conclude that a tunnel route is missing.
+		eligible := r.Index == ifaces[i].Index && r.Flags&unix.RTF_UP != 0 &&
+			r.Flags&(unix.RTF_IFSCOPE|unix.RTF_HOST|unix.RTF_REJECT|unix.RTF_BLACKHOLE) == 0
+		if r.Err != nil || len(r.Addrs) <= unix.RTAX_NETMASK || r.Addrs[unix.RTAX_DST] == nil {
+			uncertain = uncertain || eligible
+			continue
+		}
+		valid = true
+		if !eligible {
+			continue
+		}
+		// Both halves have to be present in both families, even on an
+		// IPv4-only uplink. A default, host or scoped route cannot replace one.
+		var ip netip.Addr
+		switch dst := r.Addrs[unix.RTAX_DST].(type) {
+		case *route.Inet4Addr:
+			mask, ok := r.Addrs[unix.RTAX_NETMASK].(*route.Inet4Addr)
+			if !ok {
+				uncertain = true
+				continue
+			}
+			if mask.IP != [4]byte{0x80} {
+				continue
+			}
+			ip = netip.AddrFrom4(dst.IP)
+		case *route.Inet6Addr:
+			mask, ok := r.Addrs[unix.RTAX_NETMASK].(*route.Inet6Addr)
+			if !ok {
+				uncertain = true
+				continue
+			}
+			if mask.IP != [16]byte{0x80} {
+				continue
+			}
+			ip = netip.AddrFrom16(dst.IP)
+		default:
+			continue
+		}
+		missing = slices.DeleteFunc(missing, func(s RouteSpec) bool { return s.Prefix.Addr() == ip })
+		if len(missing) == 0 {
+			return ""
+		}
+	}
+	if !valid || uncertain {
+		return captureUnknown
+	}
+	return CaptureRoutesMissing
+}
+
+// VerifyCapture takes a fresh local reading for an explicit trial or probe.
+// It does not wait for the watcher's next five-second poll.
+func (t *Tunnel) VerifyCapture() error {
+	if t.InspectCapture == nil {
+		return nil
+	}
+	t.mu.Lock()
+	s := t.session
+	t.mu.Unlock()
+	if s == nil {
+		return errors.New("VPN session missing")
+	}
+	warning := t.InspectCapture(s.Tun)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.session != s {
+		return errors.New("VPN session changed during verification")
+	}
+	select {
+	case <-s.engine.Done():
+		return errors.New("VPN engine stopped")
+	default:
+	}
+	switch warning {
+	case "":
+		return nil
+	case CaptureRoutesMissing:
+		return errors.New("VPN routes missing")
+	case CaptureTunnelMissing, CaptureTunnelDown:
+		return errors.New("VPN interface unavailable")
+	case CaptureDNSChanged:
+		return errors.New("VPN DNS changed")
+	default:
+		return errors.New("could not verify VPN network settings")
+	}
+}
+
+// PollCapture is advisory. It never changes the desired tunnel or triggers
+// recovery. A warning requires two matching readings for the same session.
+func (t *Tunnel) PollCapture() {
+	if t.InspectCapture == nil {
+		return
+	}
+	t.mu.Lock()
+	s := t.session
+	t.mu.Unlock()
+	if s == nil {
+		return
+	}
+	result := t.InspectCapture(s.Tun)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.session != s {
+		return
+	}
+	select {
+	case <-s.engine.Done():
+		return
+	default:
+	}
+	if result == "" || (result != captureUnknown && result == s.lastCapture) {
+		s.captureWarning = result
+	}
+	s.lastCapture = result
+}
+
+// RuntimeInfo returns one snapshot. Neither the last reading nor a warning
+// survives a restart or goes into the on-disk session journal.
+func (t *Tunnel) RuntimeInfo() (iface, tun string, warning CaptureWarning) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if s := t.session; s != nil {
+		select {
+		case <-s.engine.Done():
+			return s.Interface, s.Tun, ""
+		default:
+			return s.Interface, s.Tun, s.captureWarning
+		}
+	}
+	return "", "", ""
+}

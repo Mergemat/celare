@@ -23,6 +23,7 @@ const DefaultURL = "https://www.gstatic.com/generate_204"
 
 type Result struct {
 	OK        bool    `json:"ok"`
+	TimedOut  bool    `json:"timedOut,omitempty"`
 	LatencyMs int64   `json:"latencyMs,omitempty"`
 	HeadersMs int64   `json:"headersMs,omitempty"`
 	Status    int     `json:"status,omitempty"`
@@ -121,27 +122,33 @@ func (s *Session) fetch(ctx context.Context, target string, timeout time.Duratio
 	} else {
 		tr.Proxy = http.ProxyURL(s.proxy)
 	}
-	client := &http.Client{Timeout: timeout, Transport: tr}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	req, err := checkRequest(ctx, target)
 	if err != nil {
 		return Result{Error: err.Error()}
 	}
 	if size > 0 {
 		req.Header.Set("Accept-Encoding", "identity")
-		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	}
 	start := time.Now()
-	resp, err := client.Do(req)
+	// RoundTrip does not parse or follow Location. Even a malformed
+	// redirect must not copy its target into a diagnostic.
+	resp, err := tr.RoundTrip(req)
 	if err != nil {
-		if size > 0 {
-			// url.Error includes the whole URL, which can contain a signed query.
-			var urlErr *url.Error
-			if errors.As(err, &urlErr) {
-				err = urlErr.Err
-			}
-			return Result{LatencyMs: time.Since(start).Milliseconds(), Error: Explain(err, timeout)}
+		// url.Error can include a signed query or private path.
+		var u *url.Error
+		if errors.As(err, &u) {
+			err = u.Err
 		}
-		return Result{Error: Explain(err, timeout)}
+		result := Result{TimedOut: timedOut(err), Error: Explain(err, timeout)}
+		if size > 0 {
+			result.LatencyMs = time.Since(start).Milliseconds()
+		}
+		return result
 	}
 	defer resp.Body.Close()
 	if size > 0 {
@@ -149,6 +156,9 @@ func (s *Session) fetch(ctx context.Context, target string, timeout time.Duratio
 		result := readDownload(resp, size, start, timeout)
 		result.HeadersMs = headers
 		return result
+	}
+	if err := checkResponse(target, resp); err != nil {
+		return Result{Status: resp.StatusCode, Error: err.Error()}
 	}
 	return Result{OK: true, Status: resp.StatusCode, LatencyMs: time.Since(start).Milliseconds()}
 }
@@ -180,11 +190,47 @@ func readDownload(resp *http.Response, size int64, start time.Time, timeout time
 	return result
 }
 
+// Keep userinfo off the request URI. Preserve HTTP Basic authentication
+// for explicit checks of private endpoints.
+func checkRequest(ctx context.Context, target string) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil || req.URL.Hostname() == "" || (req.URL.Scheme != "http" && req.URL.Scheme != "https") {
+		return nil, errors.New("invalid traffic check URL")
+	}
+	if u := req.URL.User; u != nil {
+		password, _ := u.Password()
+		req.SetBasicAuth(u.Username(), password)
+		req.URL.User = nil
+	}
+	return req, nil
+}
+
+// ResponseError means the destination replied but failed the check.
+type ResponseError string
+
+func (e ResponseError) Error() string { return string(e) }
+
+// The built-in endpoint has a known status. A user-supplied URL tests
+// reachability and may intentionally require authorization.
+func checkResponse(target string, resp *http.Response) error {
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 && resp.Header.Get("Location") != "" {
+		return ResponseError("the traffic check was redirected. Use the final URL")
+	}
+	if target == DefaultURL && resp.StatusCode != http.StatusNoContent {
+		return ResponseError(fmt.Sprintf("the traffic check expected HTTP 204 but got %d", resp.StatusCode))
+	}
+	return nil
+}
+
+func timedOut(err error) bool {
+	var netErr net.Error
+	return errors.Is(err, context.DeadlineExceeded) || errors.As(err, &netErr) && netErr.Timeout()
+}
+
 // Explain turns network errors into what happened, in words.
 func Explain(err error, timeout time.Duration) string {
-	var netErr net.Error
 	switch {
-	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &netErr) && netErr.Timeout():
+	case timedOut(err):
 		return fmt.Sprintf("no response within %s", timeout.Round(time.Second))
 	case strings.Contains(err.Error(), "EOF"), strings.Contains(err.Error(), "connection reset"):
 		return "the server closed the connection"

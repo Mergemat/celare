@@ -3,6 +3,7 @@ package probe
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -18,8 +19,8 @@ import (
 // connection, so an earlier session's pooled connection can't answer.
 func System(ctx context.Context, target string) error {
 	u, err := url.Parse(target)
-	if err != nil {
-		return err
+	if err != nil || u.Hostname() == "" || (u.Scheme != "https" && u.Scheme != "http") {
+		return errors.New("invalid traffic check URL")
 	}
 	var mu sync.Mutex
 	var resolved, connected bool
@@ -48,16 +49,16 @@ func System(ctx context.Context, target string) error {
 			tlsErr = err
 		},
 	}
-	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
-	req, err := http.NewRequestWithContext(httptrace.WithClientTrace(ctx, trace), http.MethodGet, target, nil)
+	tr := &http.Transport{DisableKeepAlives: true}
+	req, err := checkRequest(httptrace.WithClientTrace(ctx, trace), target)
 	if err != nil {
-		return err
+		return errors.New("invalid traffic check URL")
 	}
 	start := time.Now()
-	resp, err := client.Do(req)
+	resp, err := tr.RoundTrip(req)
 	if err == nil {
 		resp.Body.Close()
-		return nil
+		return checkResponse(target, resp)
 	}
 	elapsed := time.Since(start).Round(100 * time.Millisecond)
 

@@ -358,3 +358,55 @@ func TestResumeOfflinePreservesRequestUntilDisconnect(t *testing.T) {
 		t.Fatalf("reconnected after explicit disconnect: %+v, %v", online.Daemon.Tunnel(), err)
 	}
 }
+
+type losesCapture struct {
+	fakeTunnel
+	afterProbe bool
+}
+
+func (t *losesCapture) VerifyCapture() error {
+	if t.afterProbe {
+		t.afterProbe = false
+		return nil
+	}
+	return errors.New("VPN routes missing")
+}
+
+func TestCaptureFailureSkipsIndependentDiagnostics(t *testing.T) {
+	for _, late := range []bool{false, true} {
+		e := serve(t, configTOML)
+		s := &api.Server{Daemon: daemon.New(&losesCapture{afterProbe: late}, realClock{}, failingProbe{}),
+			ConfigDir: e.dir, StatePath: filepath.Join(e.dir, "state-capture.json"),
+			Diagnose: func(context.Context, *daemon.Spec) string {
+				t.Error("a local capture failure triggered an extra server connection")
+				return ""
+			}}
+		sock := e.sock + "-c"
+		stop, err := s.Listen(sock, os.Getuid())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { stop(); os.Remove(sock) })
+		_, err = api.NewClient(sock).CreateChange(ctx, api.ChangeRequest{Action: "connect", Node: "tokyo", Probe: "https://example.test/"})
+		var why *api.Error
+		if !errors.As(err, &why) || why.Code != "probe_failed" || !strings.Contains(why.Message, "VPN routes missing") || !strings.Contains(why.Hint, "routes") || why.Change == nil || why.Change.State != daemon.Reverted {
+			t.Fatalf("bad local failure, late=%v: %#v", late, why)
+		}
+	}
+}
+
+func TestDisconnectCannotSendATrafficCheck(t *testing.T) {
+	e := serve(t, configTOML)
+	mustChange(t, e.client, api.ChangeRequest{Action: "connect", Node: "tokyo"})
+	for _, dry := range []bool{true, false} {
+		_, err := e.client.CreateChange(ctx, api.ChangeRequest{Action: "disconnect", Probe: "https://example.test/private", DryRun: dry})
+		var why *api.Error
+		if !errors.As(err, &why) || why.Code != "bad_request" || strings.Contains(why.Message, "private") || e.tun.running != "tokyo" {
+			t.Fatalf("disconnect probe accepted: %#v", why)
+		}
+	}
+	ch := mustChange(t, e.client, api.ChangeRequest{Action: "disconnect", Confirm: "30s"})
+	if ch.State != daemon.Pending || e.tun.running != "" {
+		t.Fatal("ordinary disconnect failed")
+	}
+}

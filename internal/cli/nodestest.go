@@ -24,29 +24,48 @@ type testResult struct {
 
 func (a *app) nodesTestCmd() *cobra.Command {
 	var target string
+	var activeOnly bool
 	var timeout time.Duration
 	cmd := &cobra.Command{
 		Use:   "test [node...]",
 		Short: "Measure each node by fetching a URL through it (all nodes by default)",
 		Long: `Start a private engine per node and time one request through it,
 leaving by the same path celare's tunnel uses: the system's current route
-out for the server's IP family. Needs no daemon
-and doesn't touch the running tunnel.`,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			es, cfg, err := a.entries()
-			if err != nil {
-				return err
+out for the server's IP family. Only --active-only requires the daemon.
+It skips the test if the saved profile is no longer the active one.`,
+		Args: func(cmd *cobra.Command, args []string) error {
+			if activeOnly {
+				return exactArgs(1, "one node with --active-only")(cmd, args)
 			}
-			if len(args) > 0 {
+			return nil
+		},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			skipped := func() error {
+				return a.ok(map[string]any{"results": []testResult{}}, func(w io.Writer) {
+					fmt.Fprintln(w, "Skipped. No matching active VPN session.")
+				})
+			}
+			es, cfg, err := a.entries()
+			if err == nil && len(args) > 0 {
 				es, err = pick(es, args)
-				if err != nil {
-					return err
+			}
+			if err != nil {
+				if activeOnly {
+					return skipped()
 				}
+				return err
 			}
 			// Test the path the tunnel will use: the upstream, skipping
 			// celare's own tunnel if it is up.
 			ours := ""
-			if t, err := a.client().Tunnel(cmd.Context()); err == nil && t.System != nil {
+			if activeOnly {
+				// Check the same immutable entry we are about to use, before
+				// any DNS lookup, engine startup or authentication.
+				ours = a.client().ActiveProbeTunnel(cmd.Context(), daemon.SpecFor(cfg, es[0]))
+				if ours == "" {
+					return skipped()
+				}
+			} else if t, err := a.client().Tunnel(cmd.Context()); err == nil && t.System != nil {
 				ours = t.System.Tun
 			}
 			results := make([]testResult, len(es))
@@ -82,7 +101,7 @@ and doesn't touch the running tunnel.`,
 			})
 			var next []string
 			if len(results) > 0 && results[0].OK {
-				next = []string{"celare connect " + quoteArg(results[0].Node) + " --confirm 30s"}
+				next = []string{"celare connect --confirm 30s -- " + quoteArg(results[0].Node)}
 			}
 			data := map[string]any{"results": results}
 			return a.ok(data, func(w io.Writer) {
@@ -99,8 +118,9 @@ and doesn't touch the running tunnel.`,
 			}, next...)
 		},
 	}
+	cmd.Flags().BoolVar(&activeOnly, "active-only", false, "test one named node only if its full profile matches the healthy active session")
 	cmd.Flags().StringVar(&target, "url", probe.DefaultURL, "URL to fetch through each node")
-	cmd.Flags().DurationVar(&timeout, "timeout", 3*time.Second, "give up on a node after this long")
+	cmd.Flags().DurationVar(&timeout, "timeout", 10*time.Second, "limit each HTTP request, including connection setup")
 	return cmd
 }
 

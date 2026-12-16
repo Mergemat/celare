@@ -18,7 +18,7 @@ struct PendingBar: View {
                         }
                     }
                     .buttonStyle(PrimaryBarStyle())
-                    .disabled(model.tunnel?.isRecovering == true || left.seconds <= 0)
+                    .disabled(model.tunnel?.isRecovering == true || model.tunnel?.captureWarning != nil || left.seconds <= 0)
                     .overlay(alignment: .leading) { BarFill(fraction: left.fraction) }
                     Button("Revert") { Task { await model.revert(change.id) } }
                         .buttonStyle(RaisedButtonStyle())

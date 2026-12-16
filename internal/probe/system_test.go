@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -41,5 +42,23 @@ func TestSystemNamesTheFailedStage(t *testing.T) {
 	}
 	if err := probe.System(context.Background(), ok.URL); err != nil {
 		t.Errorf("System(ok) = %v, want nil", err)
+	}
+}
+
+func TestSystemDoesNotFollowRedirect(t *testing.T) {
+	var visited atomic.Bool
+	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { visited.Store(true) }))
+	defer other.Close()
+	first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL+"/private", 302)
+	}))
+	defer first.Close()
+	if err := probe.System(t.Context(), first.URL+"/private"); err == nil || visited.Load() || strings.Contains(err.Error(), "private") {
+		t.Fatal("redirect accepted, followed or disclosed")
+	}
+	for _, target := range []string{"file:///private", "https://%zz/private"} {
+		if err := probe.System(t.Context(), target); err == nil || strings.Contains(err.Error(), "private") {
+			t.Fatal("invalid URL disclosed")
+		}
 	}
 }

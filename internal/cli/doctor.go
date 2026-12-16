@@ -87,7 +87,9 @@ func (a *app) doctorCmd() *cobra.Command {
 			default:
 				add("daemon", "ok", fmt.Sprintf("%s, running (pid %d)", tunnel.Version, svc.PID), "")
 			}
-			if tunnelErr == nil && tunnel.State == "up" {
+			if warning := captureWarning(tunnel); tunnelErr == nil && warning != "" {
+				add("tunnel", "fail", warning+". Traffic may bypass the VPN.", "disconnect and reconnect when it is safe")
+			} else if tunnelErr == nil && tunnel.State == "up" {
 				ip, latency, err := exitIP(cmd.Context())
 				if err != nil {
 					add("tunnel", "fail", fmt.Sprintf("up on %s but traffic doesn't get through: %v", tunnel.Node, err), "run `celare nodes test` and connect to a node that works")

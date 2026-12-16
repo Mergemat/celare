@@ -149,6 +149,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/tunnel", func(w http.ResponseWriter, r *http.Request) {
 		reply(w, s.tunnel())
 	})
+	mux.HandleFunc("POST /v1/tunnel/active-probe", s.activeProbe)
 	mux.HandleFunc("POST /v1/changes", s.createChange)
 	mux.HandleFunc("GET /v1/changes", func(w http.ResponseWriter, r *http.Request) {
 		reply(w, s.Daemon.Changes())
@@ -239,6 +240,10 @@ func (s *Server) createChange(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, daemon.ErrProbeFailed) {
 			if c.State == daemon.Failed {
 				e.Hint = rollbackHint
+			} else if errors.Is(err, daemon.ErrCaptureUnavailable) {
+				e.Hint = "check the VPN interface, routes and DNS with celare doctor"
+			} else if errors.Is(err, daemon.ErrProbeTarget) {
+				e.Hint = "check the final URL and its expected response"
 			} else if s.Diagnose != nil && spec != nil {
 				e.Hint = s.Diagnose(r.Context(), spec)
 			}
@@ -316,6 +321,8 @@ func daemonError(err error) *Error {
 		return &Error{Code: "not_pending", Message: msg, Hint: "run `celare changes` to see how it ended"}
 	case errors.Is(err, daemon.ErrNotFound):
 		return &Error{Code: "change_not_found", Message: msg}
+	case errors.Is(err, daemon.ErrProbeURL), errors.Is(err, daemon.ErrProbeWithoutTunnel):
+		return &Error{Code: "bad_request", Message: msg}
 	case errors.Is(err, daemon.ErrProbeFailed):
 		return &Error{Code: "probe_failed", Message: msg, Hint: "check `celare status` or try `celare nodes test`"}
 	case errors.Is(err, daemon.ErrStartFailed):

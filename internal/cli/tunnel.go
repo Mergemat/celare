@@ -8,6 +8,7 @@ import (
 
 	"github.com/Mergemat/celare/internal/api"
 	"github.com/Mergemat/celare/internal/daemon"
+	"github.com/Mergemat/celare/internal/system"
 	"github.com/spf13/cobra"
 )
 
@@ -37,9 +38,28 @@ func (a *app) statusCmd() *cobra.Command {
 	}
 }
 
+func captureWarning(t api.Tunnel) string {
+	if t.State != "up" || t.Recovering || t.System == nil {
+		return ""
+	}
+	switch system.CaptureWarning(t.System.CaptureWarning) {
+	case system.CaptureTunnelMissing:
+		return "VPN interface missing"
+	case system.CaptureTunnelDown:
+		return "VPN interface down"
+	case system.CaptureRoutesMissing:
+		return "VPN routes missing"
+	case system.CaptureDNSChanged:
+		return "VPN DNS changed"
+	}
+	return ""
+}
+
 func printTunnel(w io.Writer, t api.Tunnel) {
 	since := t.Since.Local().Format("15:04")
-	if t.State == "up" {
+	if warning := captureWarning(t); warning != "" {
+		fmt.Fprintf(w, "warning · %s · %s · traffic may bypass the VPN\n", t.Node, warning)
+	} else if t.State == "up" {
 		line := fmt.Sprintf("up · %s · since %s", t.Node, since)
 		if t.FullTunnel {
 			line += " · full tunnel · global rules inactive"
@@ -148,10 +168,17 @@ func (a *app) change(cmd *cobra.Command, action daemon.Action, nodeName string, 
 		next = pendingNext(c)
 	case daemon.Planned:
 		run := "celare " + string(action)
-		if nodeName != "" {
-			run += " " + quoteArg(nodeName)
+		if f.confirm != "" {
+			run += " --confirm " + quoteArg(f.confirm)
 		}
-		next = []string{run}
+		if nodeName != "" {
+			run += " -- " + quoteArg(nodeName)
+		}
+		// A probe URL can contain credentials. Never print them, or
+		// suggest running the same change without its safety check.
+		if f.probe == "" {
+			next = []string{run}
+		}
 	}
 	return a.ok(c, func(w io.Writer) { printChange(w, c) }, next...)
 }
@@ -326,7 +353,7 @@ func firstArg(args []string) string {
 
 // quoteArg quotes a shell argument when it needs it.
 func quoteArg(s string) string {
-	if strings.ContainsAny(s, " '\"$`\\()[]{}*?!&|;<>") {
+	if s == "" || strings.ContainsAny(s, "\r\n\t~# '\"$`\\()[]{}*?!&|;<>") {
 		return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 	}
 	return s

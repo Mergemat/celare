@@ -131,6 +131,17 @@ struct NodeTestsTests {
         #expect(model.error?.code == "no_working_node")
     }
 
+    @Test func profilesAreLiteralArgumentsAndTimeoutIsDistinct() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let timeout = await fixture.cli.testNode("--timeout=0")
+        #expect(timeout?.label == "Timed out")
+        let bad = await fixture.cli.testNode("wrong")
+        #expect(bad?.ok == false && bad?.node == "wrong" && bad?.label == "Failed")
+        let fast = await fixture.cli.testNode("fast")
+        #expect(fast?.label == "15 ms")
+    }
+
     @Test func commandFailureIsShownOnItsNode() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
@@ -172,6 +183,30 @@ struct NodeTestsTests {
         #expect(model.latency["fast"]?.ok == true)
     }
 
+    @Test func skippedActiveMeasurementPreservesPriorResult() async throws {
+        let f = try ContinuitySetupTests.Fixture()
+        defer { f.clean() }
+        try f.script("celare", """
+            echo "$*" >> calls
+            case "$3" in
+              --active-only) echo '{"ok":true,"data":{"results":[]}}' ;;
+              --json) echo '{"ok":true,"data":{"results":[{"node":"--url=x","ok":true,"latencyMs":21}]}}' ;;
+              *) exit 1 ;;
+            esac
+            """)
+        let model = AppModel(cli: CLI(binary: f.directory.appendingPathComponent("celare")))
+        model.nodes = [node("--url=x")]
+        model.nodesLoaded = true
+        model.tunnel = Tunnel(state: "up", node: "--url=x", since: .now, pending: nil,
+                              version: "test", lastNode: nil, system: nil)
+        await model.testNodes()
+        let stale = Date.now.addingTimeInterval(AppModel.staleAfter + 5)
+        await model.measureIfStale(now: stale)
+        #expect(model.latency["--url=x"]?.latencyMs == 21 && model.testingNodes.isEmpty)
+        #expect(model.error == nil && model.notice == nil)
+        #expect(f.read("calls") == "nodes test --json -- --url=x\nnodes test --active-only --json -- --url=x\n")
+    }
+
     @Test func importingASubscriptionDoesNotProbeItsServers() async throws {
         let f = try ContinuitySetupTests.Fixture()
         defer { f.clean() }
@@ -192,6 +227,20 @@ struct NodeTestsTests {
         #expect(model.testingNodes.isEmpty && f.read("probes") == nil && model.latency.isEmpty)
         await model.testNodes()
         #expect(f.read("probes") == "contacted\n" && model.latency["new"]?.ok == true)
+    }
+
+    @Test func updatingAFlagLikeSubscriptionOnlyRefreshesThatSubscription() async throws {
+        let f = try ContinuitySetupTests.Fixture()
+        defer { f.clean() }
+        try f.script("celare", """
+            case "$1 $2" in
+              'subs update') echo "$*" >> selected; echo '{"data":{}}' ;;
+              *) echo '{"data":[]}' ;;
+            esac
+            """)
+        let model = AppModel(cli: CLI(binary: f.directory.appendingPathComponent("celare")))
+        await model.updateSubscriptions(["--json"])
+        #expect(f.read("selected") == "subs update --json -- --json\n")
     }
 
     private func node(_ name: String) -> NodeView {
@@ -221,7 +270,11 @@ private struct Fixture {
             echo '{"ok":true,"data":{"results":[{"node":"fast","success":2,"medianMbps":20,"samples":[{},{"error":"timeout"},{}]}]}}'
             exit 0
         fi
-        case "$3" in
+        if [ "$3" = --active-only ]; then shift; fi
+        [ "$3" = --json ] && [ "$4" = -- ] && [ "$#" -eq 5 ] || exit 9
+        case "$5" in
+          --timeout=0) echo '{"ok":true,"data":{"results":[{"node":"--timeout=0","ok":false,"timedOut":true,"error":"test timeout"}]}}' ;;
+          wrong) echo '{"ok":true,"data":{"results":[{"node":"other","ok":true,"latencyMs":123}]}}' ;;
           fast) echo '{"ok":true,"data":{"results":[{"node":"fast","ok":true,"latencyMs":15}]}}' ;;
           broken) echo '{"ok":false,"error":{"code":"test_failed","message":"node unavailable"}}'; exit 1 ;;
           slow|delayed)
@@ -232,7 +285,7 @@ private struct Fixture {
               [ "$count" -gt 1000 ] && exit 1
               /bin/sleep 0.01
             done
-            if [ "$3" = delayed ]; then
+            if [ "$5" = delayed ]; then
               echo '{"ok":true,"data":{"results":[{"node":"delayed","ok":true,"latencyMs":50}]}}'
             else
               echo '{"ok":true,"data":{"results":[{"node":"slow","ok":false,"error":"probe released"}]}}'

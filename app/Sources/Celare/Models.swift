@@ -20,14 +20,16 @@ struct SystemInfo: Decodable, Sendable, Hashable {
     let interface: String?
     let tun: String?
     let continuity: ContinuityHistory?
+    let captureWarning: String?
 
-    init(interface: String?, tun: String?, continuity: ContinuityHistory? = nil) {
+    init(interface: String?, tun: String?, continuity: ContinuityHistory? = nil, captureWarning: String? = nil) {
         self.interface = interface
         self.tun = tun
         self.continuity = continuity
+        self.captureWarning = captureWarning
     }
 
-    private enum CodingKeys: CodingKey { case interface, tun, continuity }
+    private enum CodingKeys: CodingKey { case interface, tun, continuity, captureWarning }
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -35,6 +37,7 @@ struct SystemInfo: Decodable, Sendable, Hashable {
         tun = try values.decodeIfPresent(String.self, forKey: .tun)
         // Optional diagnostics must never prevent the tunnel status from loading.
         continuity = try? values.decode(ContinuityHistory.self, forKey: .continuity)
+        captureWarning = try? values.decode(String.self, forKey: .captureWarning)
     }
 }
 
@@ -49,7 +52,19 @@ struct Tunnel: Decodable, Sendable, Hashable {
     var fullTunnel: Bool?
     var recovering: Bool?
 
-    var isUp: Bool { state == "up" && recovering != true }
+    /// A damaged session still owns routes and must remain disconnectable.
+    var hasSession: Bool { state == "up" && recovering != true }
+    var captureWarning: String? {
+        guard hasSession else { return nil }
+        switch system?.captureWarning {
+        case "tun_missing": return "VPN interface missing"
+        case "tun_down": return "VPN interface down"
+        case "routes_missing": return "VPN routes missing"
+        case "dns_changed": return "VPN DNS changed"
+        default: return nil
+        }
+    }
+    var isUp: Bool { hasSession && captureWarning == nil }
     var isRecovering: Bool { recovering == true }
 }
 
@@ -76,6 +91,12 @@ struct TestResult: Decodable, Sendable, Hashable {
     let ok: Bool
     let latencyMs: Int?
     let error: String?
+    var timedOut: Bool? = nil
+
+    var label: String {
+        if ok { return latencyMs.map { "\($0) ms" } ?? "Replied" }
+        return timedOut == true ? "Timed out" : "Failed"
+    }
 }
 
 struct Empty: Decodable, Sendable {}
