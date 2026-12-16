@@ -60,6 +60,11 @@ struct ContinuityForm: Equatable {
     var profile: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
     var gatewayPort: Int { Int(port.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0 }
     var validPort: Bool { (1024...65535).contains(gatewayPort) }
+
+    var advancedSummary: String {
+        let label = validPort ? String(gatewayPort) : "Invalid port"
+        return "\(label) · \(allPorts ? "All public ports" : "Web only")"
+    }
 }
 
 @MainActor
@@ -96,7 +101,7 @@ final class ContinuityPairing {
     var canInstall: Bool { runner.canInstall }
 
     func fail(_ failure: CLI.Failure) {
-        if failure.code == "routing_required" || failure.code == "invalid_port" {
+        if ["routing_required", "routing_mismatch", "invalid_port"].contains(failure.code) {
             advanced = true
         }
         stage = .failed(failure)
@@ -116,7 +121,19 @@ final class ContinuityPairing {
                                      allPorts: request.allPorts, fullTunnel: request.fullTunnel) { message in
                     self.stage = .working(message)
                 }
-                await model.refreshNodes()
+                // The profile can change between the helper finishing and
+                // the app reloading it. Confirm what Celare actually read.
+                guard await model.refreshNodes(),
+                      let node = model.nodes.first(where: { $0.name == request.profile }),
+                      node.protocol == "continuity", node.port == request.gatewayPort else {
+                    fail(CLI.Failure(code: "profile_unverified", message: "Couldn’t verify the saved profile.",
+                                     hint: "Check your profiles in Celare, then retry."))
+                    return
+                }
+                guard (node.fullTunnel == true) == request.fullTunnel else {
+                    fail(ContinuitySetup.failure("routing_mismatch"))
+                    return
+                }
                 stage = .paired
             } catch is CancellationError {
                 fail(CLI.Failure(code: "cancelled", message: "Setup stopped.",
@@ -166,7 +183,7 @@ struct ContinuitySetupView: View {
                 header
                 VStack(alignment: .leading, spacing: 16) {
                     fields
-                    advanced
+                    if pairing.form.fullTunnel { routingWarning }
                     requirements
                 }
                 .disabled(pairing.running)
@@ -182,7 +199,6 @@ struct ContinuitySetupView: View {
         .fixedSize(horizontal: false, vertical: true)
         .foregroundStyle(Palette.ink, Palette.muted)
         .background(Palette.paper)
-        .tint(Palette.blue)
         .onAppear { focused = .target }
         .onChange(of: pairing.stage) { _, stage in
             guard case .failed(let error) = stage else { return }
@@ -259,51 +275,64 @@ struct ContinuitySetupView: View {
                 Text("Profile name").fontWeight(.medium)
                 input("Profile name", prompt: "My VPS", text: $pairing.form.name, field: .name)
             }
+            advancedButton
+                .gridCellUnsizedAxes(.horizontal)
+            if pairing.advanced {
+                GridRow {
+                    Text("Gateway port").fontWeight(.medium)
+                    input("Gateway port", prompt: "8443", text: $pairing.form.port, field: .port)
+                        .frame(width: 88)
+                        .help("A TCP and UDP port from 1024 to 65535.")
+                }
+                GridRow {
+                    Text("Access").fontWeight(.medium)
+                    PairingChoice(label: "Access", first: "Web only", second: "All public ports",
+                                  firstHint: "TCP ports 80 and 443, and UDP port 443.",
+                                  secondHint: "Public TCP and UDP ports except DNS on port 53.",
+                                  selection: $pairing.form.allPorts)
+                }
+                GridRow {
+                    Text("Routing").fontWeight(.medium)
+                    PairingChoice(label: "Routing", first: "My rules", second: "Full tunnel",
+                                  firstHint: "Keep your blocks, direct routes and DNS settings.",
+                                  secondHint: "Skip all rules, including blocks. Use 1.1.1.1 through the tunnel.",
+                                  selection: $pairing.form.fullTunnel)
+                }
+            }
         }
     }
 
-    private var advanced: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            DisclosureGroup(isExpanded: $pairing.advanced) {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack {
-                        Text("Gateway port").fontWeight(.medium)
-                        input("Gateway port", prompt: "8443", text: $pairing.form.port, field: .port)
-                            .frame(width: 78)
-                        detail("TCP and UDP")
-                    }
-                    Picker("Access", selection: $pairing.form.allPorts) {
-                        Text("Web only").tag(false)
-                        Text("All public ports").tag(true)
-                    }
-                    .pickerStyle(.segmented)
-                    detail(pairing.form.allPorts
-                           ? "All public TCP and UDP ports except DNS on port 53."
-                           : "Web traffic on TCP ports 80 and 443, and UDP port 443.")
-                    Toggle("Use separate routing", isOn: $pairing.form.fullTunnel)
-                        .toggleStyle(.checkbox)
-                        .help("Leave off to keep your routing rules and blocks.")
-                }
-                .padding(.top, 9)
-            } label: {
-                HStack {
-                    Text("Advanced").fontWeight(.semibold).foregroundStyle(Palette.blue)
-                    Spacer()
-                    if !pairing.advanced {
-                        let port = pairing.form.validPort ? String(pairing.form.gatewayPort) : "Invalid port"
-                        detail("\(port) · \(pairing.form.allPorts ? "All public ports" : "Web only")")
-                    }
-                }
+    private var advancedButton: some View {
+        Button {
+            if pairing.advanced && focused == .port { focused = nil }
+            pairing.advanced.toggle()
+        } label: {
+            HStack(spacing: 7) {
+                Image(systemName: pairing.advanced ? "chevron.down" : "chevron.right")
+                    .font(.system(size: 11, weight: .bold))
+                    .frame(width: 12)
+                    .accessibilityHidden(true)
+                Text("Advanced").fontWeight(.semibold)
+                Spacer(minLength: 8)
+                if !pairing.advanced { detail(pairing.form.advancedSummary) }
             }
-            if pairing.form.fullTunnel {
-                NoteCard(tint: .orange) {
-                    HStack(alignment: .top, spacing: 8) {
-                        Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
-                        Text("This profile skips all rules, including blocks. DNS goes through the tunnel to 1.1.1.1.")
-                            .font(.system(size: 12))
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
+            .foregroundStyle(Palette.blue)
+            .frame(maxWidth: .infinity, minHeight: 32)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("continuity.advanced")
+        .accessibilityLabel("Advanced")
+        .accessibilityValue(pairing.advanced ? "Expanded" : "Collapsed, \(pairing.form.advancedSummary)")
+    }
+
+    private var routingWarning: some View {
+        NoteCard(tint: .orange) {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
+                Text("Full tunnel skips all rules, including blocks. DNS goes through the tunnel to 1.1.1.1.")
+                    .font(.system(size: 12))
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -402,5 +431,46 @@ struct ContinuitySetupView: View {
         }
         .multilineTextAlignment(.center)
         .frame(maxWidth: .infinity)
+    }
+}
+
+/// Use the native control's equal distribution so both rows fill the
+/// same column, even when their labels have different intrinsic widths.
+private struct PairingChoice: NSViewRepresentable {
+    let label: String
+    let first: String
+    let second: String
+    let firstHint: String
+    let secondHint: String
+    @Binding var selection: Bool
+    @Environment(\.isEnabled) private var isEnabled
+
+    @MainActor
+    final class Coordinator: NSObject {
+        var value: Binding<Bool>
+        init(_ value: Binding<Bool>) { self.value = value }
+
+        @objc func select(_ control: NSSegmentedControl) {
+            value.wrappedValue = control.selectedSegment == 1
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator($selection) }
+
+    func makeNSView(context: Context) -> NSSegmentedControl {
+        let control = NSSegmentedControl(labels: [first, second], trackingMode: .selectOne,
+                                         target: context.coordinator, action: #selector(Coordinator.select))
+        control.segmentDistribution = .fillEqually
+        control.setAccessibilityLabel(label)
+        control.setToolTip(firstHint, forSegment: 0)
+        control.setToolTip(secondHint, forSegment: 1)
+        control.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        return control
+    }
+
+    func updateNSView(_ control: NSSegmentedControl, context: Context) {
+        context.coordinator.value = $selection
+        control.selectedSegment = selection ? 1 : 0
+        control.isEnabled = isEnabled
     }
 }

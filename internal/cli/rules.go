@@ -10,6 +10,7 @@ import (
 
 	"github.com/Mergemat/celare/internal/config"
 	"github.com/Mergemat/celare/internal/engine"
+	"github.com/Mergemat/celare/internal/node"
 	"github.com/spf13/cobra"
 )
 
@@ -34,9 +35,9 @@ matches, the rule applies to every destination on that port or network:
   celare rules add block --network udp --port 443   QUIC falls back to TCP
   celare rules add direct --port 22                 SSH skips the proxy
 
---dns names the server that resolves the rule's domains, instead of
-config.toml's dns list. It is queried the way the rule sends traffic, so a
-direct rule's server answers for your own network, not the proxy's:
+--dns selects a resolver for the rule's domains. Queries follow that
+rule's route. If the resolver fails, the lookup stops. Unmatched names
+keep the global resolver list.
   celare rules add direct geosite:cn geoip:cn --dns 223.5.5.5`,
 	}
 	cmd.AddCommand(a.rulesListCmd(), a.rulesAddCmd(), a.rulesRemoveCmd(), a.rulesExplainCmd(), a.rulesGeoUpdateCmd())
@@ -240,24 +241,27 @@ type explanation struct {
 }
 
 func (a *app) rulesExplainCmd() *cobra.Command {
-	var domain, network string
+	var domain, network, profile string
 	cmd := &cobra.Command{
 		Use:   "explain <host|ip>[:port]",
 		Short: "Show which rule decides where traffic to a target goes",
 		Long: `Ask Xray's own router, built from config.toml as it is now, where a
-connection through the tunnel would go. Works offline and without the
-tunnel.
+connection through the tunnel would go. No connection to the VPN is
+required. A host target can use the system resolver.
 
-Xray reads the domain a connection carries (TLS SNI, HTTP Host, QUIC) and
-routes by it instead of the dialed address, unless an IP rule names that
-address. When no rule names the domain, its addresses are checked against
-the IP rules. A domain target is resolved and checked that way. For an IP
-target, pass the domain the app sends with --domain.
+Use --node with a saved Continuity profile and the IP the app dialed.
+Add --domain for the name it sends. Both are checked in rule order,
+without resolving the name or opening a connection.
+
+Without --node, explain uses Xray's standard routing. An explicit IP or
+CIDR rule keeps the dialed address. Otherwise Xray checks the connection's
+domain (TLS SNI, HTTP Host or QUIC) and can resolve it for IP rules.
 
 The port is 443 unless the target names one, and the network is tcp
 unless --network says udp. For a domain target, explain also names the
 rule whose --dns server looks it up, if one does.`,
 		Example: `  celare rules explain openai.com
+  celare rules explain 203.0.113.9 --domain example.org --node "My VPS"
   celare rules explain github.com:22
   celare rules explain youtube.com --network udp
   celare rules explain 198.41.200.53:7844 --domain h2.cftunnel.com`,
@@ -270,7 +274,18 @@ rule whose --dns server looks it up, if one does.`,
 			if problems := cfg.Check(); len(problems) > 0 {
 				return &apiError{Code: "config_invalid", Message: "config.toml has problems", Problems: problems, Hint: "fix them and run `celare config check`"}
 			}
-			xray, err := routingConfig(cfg)
+			var n node.Node
+			if cmd.Flags().Changed("node") {
+				entry, err := a.library().ResolveEntry(cfg, profile)
+				if err != nil {
+					return failure("node_not_found", err.Error(), "")
+				}
+				if entry.FullTunnel {
+					return failure("rules_disabled", "This profile uses Full tunnel and skips all global rules", "select a profile using My rules")
+				}
+				n = entry.Node
+			}
+			xray, err := routingConfigFor(cfg, n)
 			if err != nil {
 				return failure("config_invalid", err.Error(), "")
 			}
@@ -301,9 +316,13 @@ rule whose --dns server looks it up, if one does.`,
 				}
 				fmt.Fprintf(w, "%s → %s, by %s\n", target, ex.Action, by)
 				if r := ex.DNS; r != nil {
-					fmt.Fprintf(w, "  looked up with %s, rule %d's dns, asked %s\n", r.DNS, r.Position, viaText(r.Action))
+					fmt.Fprintf(w, "  rule %d uses %s %s. Skipped the system lookup.\n", r.Position, r.DNS, viaText(r.Action))
 				}
 				switch {
+				case d.RoutedBy == "ip+domain":
+					fmt.Fprintf(w, "  checked %s and %s in rule order\n", d.IPs[0], d.Domain)
+				case d.RoutedBy == "domain" && d.ResolverTag != "":
+					fmt.Fprintf(w, "  checked domain %s without resolving it\n", d.Domain)
 				case d.RoutedBy == "domain" && len(d.IPs) > 0:
 					fmt.Fprintf(w, "  routed by the domain %s, which resolves to %s\n", d.Domain, someOf(d.IPs, 4))
 				case d.RoutedBy == "domain":
@@ -316,6 +335,7 @@ rule whose --dns server looks it up, if one does.`,
 			})
 		},
 	}
+	cmd.Flags().StringVar(&profile, "node", "", "use the routing mode of a saved profile")
 	cmd.Flags().StringVar(&domain, "domain", "", "the domain the connection carries (TLS SNI, HTTP Host), for an IP target")
 	cmd.Flags().StringVar(&network, "network", "tcp", "tcp or udp")
 	return cmd

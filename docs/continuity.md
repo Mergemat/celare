@@ -6,9 +6,9 @@ without switching your active VPN.
 
 ## Pair with a VPS
 
-In Celare 0.4.0 or later, select **+ → Set up Continuity** or open the **…** menu.
+In Celare 0.4.1 or later, select **+ → Set up Continuity** or open the **…** menu.
 Enter a VPS IP or a configured SSH alias, name the profile and click **Pair VPS**.
-The Mac needs Homebrew or Continuity 0.2.0+. The Linux VPS needs a root SSH login,
+Pairing needs Homebrew or Continuity 0.2.2+. The Linux VPS needs a root SSH login,
 systemd 247+, Python 3.8+ and inbound TCP and UDP on port 8443.
 
 The pairing window uses a known SSH host and key. If you need to verify the host
@@ -16,15 +16,20 @@ key or type a password, choose **Continue in Terminal**. macOS handles administr
 approval for the packet core. The app never asks you to paste an SSH password or
 copy a private key. The final HTTPS test leaves your current tunnel in place.
 
-In **Advanced**, choose **All public ports** for other apps. Selecting a profile while
-connected switches the VPN immediately. For a timed rollback, use
+Click anywhere on **Advanced** to change access, routing or the gateway port.
+**Web only** grants TCP 80/443 and UDP 443. Choose **All public ports** for other apps.
+Selecting a profile while connected switches the VPN immediately. For a timed rollback, use
 `celare connect "My VPS" --confirm 60s`. Check your apps and run `celare confirm ID`
 with the returned ID to keep the connection. A tunnel change can briefly expose
 traffic to the ordinary network. There is no kill switch.
 
+The menu and `celare nodes list` warn during the last seven days of a pairing.
+Celare checks local certificates before closing a working VPN. Renew the
+certificates on both machines. Retrying setup reuses the existing pair.
+
 ## Existing routing settings
 
-**Your rules apply by default.** Leave **Use separate routing** off. Celare
+**Your rules apply by default.** Keep **My rules** selected. Celare
 matches the same ordered domain, IP, GeoIP, GeoSite, port and network rules
 as on your other profiles. A block stops traffic locally. Direct connections
 use your network. Only proxy connections go to the Continuity gateway.
@@ -36,14 +41,24 @@ a private socket pair. It never opens a local proxy port. A rejected proxy
 flow fails without a direct retry. With a proxy default and no rules, the
 core handles the packet device directly.
 
+For example, put a domain block above a direct IP range to block that
+name even inside the range. A rule can only match a name the app exposes.
+To check the order offline, supply the IP the app dialed and the name it sent.
+
+    celare rules explain 203.0.113.9 --domain example.org --node "My VPS"
+
 Global DNS and custom proxy resolvers need a public IP over HTTPS, such as
 `https://1.1.1.1/dns-query`. A direct rule can use a local resolver. Its
-DNS traffic leaves through your own network. The isolated gateway test
+DNS traffic leaves through your own network. A custom resolver is exclusive
+for its matching names. If it fails, the lookup fails. Unmatched names
+keep the global resolver fallback order. The isolated gateway test
 measures proxy connectivity independently of direct routes and blocks.
 
-**Use separate routing** skips all global rules, including blocks, for this
+**Full tunnel** skips all global rules, including blocks, for this
 profile only. DNS then goes to 1.1.1.1 over HTTPS through the tunnel.
-Existing full-tunnel profiles retain this choice.
+Existing full-tunnel profiles retain this choice. If pairing reports a routing
+mismatch, review the saved choice before retrying. The app checks the mode again
+after reloading the profile.
 
 The equivalent CLI for a new profile with separate routing is
 
@@ -114,9 +129,24 @@ For a new configuration, `celare config init` keeps the local direct rule.
 Use `celare config init --continuity` only for a new configuration without
 split rules. Both commands refuse to overwrite existing settings.
 
+## Recovery and privacy
+
+Opening the menu can measure the active server at most once every ten minutes.
+Importing a subscription contacts its provider. The app does not probe the servers
+in that subscription on import. Use the gauge to measure every saved server.
+These measurements reach each server through your ordinary network.
+
+If the engine exits, Celare shows **Reconnecting** and retries the saved connection.
+Retries back off for up to one minute. Disconnecting cancels them. Moving between
+two Wi-Fi networks can keep the same Mac interface. Celare watches for a changed
+gateway or address family on two consecutive checks, five seconds apart.
+A change that keeps the interface, address family and gateway unchanged can go
+unnoticed. While reconnecting, traffic may use the ordinary network.
+
 ## Local setup
 
-Use matching versions of the application, daemon, packet core and gateway.
+Keep the app and service on the same version. Continuity 0.2.2 can reuse a verified
+0.2.1 gateway without changing its files or restarting it.
 An administrator installs the verified macOS executable at
 `/Library/PrivilegedHelperTools/continuity-core` with owner root and mode
 0755. The daemon rejects symlinks and requires the executable and its
@@ -129,7 +159,11 @@ authenticated packet readiness check. Generate a different device
 identity for each installation. Exchange only public certificates.
 In the configuration directory (normally `~/.config/celare`), create
 `continuity/laptop/` accessible only by the account running the client.
-It contains these files.
+Use mode 0700 for this directory and keep its files under the same account.
+Use regular files, keep the key private and avoid symbolic or hard links.
+Celare checks ownership, permissions and both certificate dates before opening
+the device or starting an isolated test. Managed pairings last 90 days.
+Re-running setup does not renew them.
 
 | File | Contents |
 | --- | --- |

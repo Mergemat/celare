@@ -4,6 +4,51 @@ import Testing
 
 @MainActor
 struct MenuLogicTests {
+    @Test func pairingWarningOnlyInTheLastWeekOrAfterExpiry() throws {
+        let json = #"""
+        [
+          {"name":"VPS","source":"config","protocol":"continuity","address":"192.0.2.1","port":8443,"continuityExpiresAt":"2027-01-15T08:00:00Z"},
+          {"name":"Old","source":"config","protocol":"continuity","address":"192.0.2.2","port":8443},
+          {"name":"Other","source":"config","protocol":"trojan","address":"192.0.2.3","port":443,"continuityExpiresAt":"2027-01-15T08:00:00Z"}
+        ]
+        """#
+        let nodes = try JSONDecoder.celare.decode([NodeView].self, from: Data(json.utf8))
+        let end = Date(timeIntervalSince1970: 1_800_000_000)
+        func warning(_ left: TimeInterval) -> (label: String, help: String)? {
+            nodes[0].pairingWarning(now: end.addingTimeInterval(-left))
+        }
+        #expect(warning(7 * 86400 + 1) == nil)
+        #expect(warning(7 * 86400)?.label == "Expires in 7d")
+        #expect(warning(4 * 86400)?.label == "Expires in 4d")
+        #expect(warning(1)?.label == "Expires in <1d")
+        #expect(warning(0)?.label == "Expired")
+        let expired = try #require(warning(-1))
+        #expect(expired.label == "Expired")
+        #expect(expired.help.contains("2027-01-15 08:00:00 UTC"))
+        #expect(expired.help.contains("Mac and gateway"))
+        #expect(nodes[1].pairingWarning(now: end) == nil)
+        #expect(nodes[2].pairingWarning(now: end) == nil)
+    }
+
+    @Test func activeRulesAndRecoveryComeFromTheRunningService() throws {
+        let model = AppModel()
+        model.nodes = [NodeView(name: "VPS", source: "config", protocol: "continuity",
+                                address: "192.0.2.1", port: 8443, transport: nil, security: nil)]
+        let decoder = JSONDecoder()
+        let active = #"{"state":"up","node":"VPS","since":0,"fullTunnel":true}"#
+        model.tunnel = try decoder.decode(Tunnel.self, from: Data(active.utf8))
+        #expect(model.skipsRules(for: "VPS") && model.tunnel?.isUp == true)
+        model.nodes[0].fullTunnel = true
+        model.tunnel?.fullTunnel = nil
+        #expect(!model.skipsRules(for: "VPS"))
+        let recovering = #"{"state":"down","lastNode":"VPS","since":0,"recovering":true}"#
+        model.waitingForNode = true
+        model.apply(tunnel: .success(try decoder.decode(Tunnel.self, from: Data(recovering.utf8))))
+        #expect(model.tunnel?.isRecovering == true && model.tunnel?.isUp == false)
+        #expect(!model.waitingForNode)
+        #expect(model.skipsRules(for: "VPS"))
+    }
+
     @Test func continuityLinkAndDisplayName() {
         let link = "continuity://laptop@192.0.2.1:443?udp=1&alt=%5B2001:db8::1%5D:443#Home"
         #expect(Links.find(in: link) == [link])

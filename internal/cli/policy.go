@@ -14,6 +14,7 @@ import (
 	"github.com/Mergemat/celare/internal/config"
 	"github.com/Mergemat/celare/internal/library"
 	"github.com/Mergemat/celare/internal/node"
+	"github.com/Mergemat/celare/internal/system"
 	"github.com/spf13/cobra"
 )
 
@@ -41,14 +42,15 @@ func table(w io.Writer) *tabwriter.Writer { return tabwriter.NewWriter(w, 0, 0, 
 // ---- nodes
 
 type nodeView struct {
-	Name       string `json:"name"`
-	Source     string `json:"source"`
-	Protocol   string `json:"protocol"`
-	Address    string `json:"address"`
-	Port       int    `json:"port"`
-	Transport  string `json:"transport,omitempty"`
-	Security   string `json:"security,omitempty"`
-	FullTunnel bool   `json:"fullTunnel,omitempty"`
+	Name                string     `json:"name"`
+	Source              string     `json:"source"`
+	Protocol            string     `json:"protocol"`
+	Address             string     `json:"address"`
+	Port                int        `json:"port"`
+	Transport           string     `json:"transport,omitempty"`
+	Security            string     `json:"security,omitempty"`
+	FullTunnel          bool       `json:"fullTunnel,omitempty"`
+	ContinuityExpiresAt *time.Time `json:"continuityExpiresAt,omitempty"`
 }
 
 func viewOf(e library.Entry) nodeView {
@@ -90,8 +92,21 @@ func (a *app) nodesListCmd() *cobra.Command {
 				return err
 			}
 			views := []nodeView{}
+			now := time.Now()
 			for _, e := range es {
-				views = append(views, viewOf(e))
+				v := viewOf(e)
+				if e.Source == "config" && e.Node.Protocol == node.Continuity {
+					v.ContinuityExpiresAt = system.ContinuityExpiry(a.env.ConfigDir, e.Node)
+					if end := v.ContinuityExpiresAt; end != nil && end.Sub(now) <= 7*24*time.Hour {
+						verb := "expires"
+						if !end.After(now) {
+							verb = "expired"
+						}
+						a.warnings = append(a.warnings, fmt.Sprintf("Continuity pairing for %q %s at %s. Renew the certificates on the Mac and gateway.",
+							e.Name, verb, end.Format("2006-01-02 15:04:05 UTC")))
+					}
+				}
+				views = append(views, v)
 			}
 			next := []string{"celare connect <name> --confirm 30s"}
 			if len(views) == 0 {

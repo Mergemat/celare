@@ -11,13 +11,28 @@ struct ContinuitySetupViewTests {
             echo "$*" >> calls
             case "$*" in
                 'nodes list --json')
-                    echo '{"data":[{"name":"My VPS","source":"config","protocol":"continuity","address":"192.0.2.1","port":8443}]}' ;;
+                    if [ -f retry ]; then
+                        echo '{"data":[{"name":"My VPS","source":"config","protocol":"continuity","address":"192.0.2.1","port":8443,"fullTunnel":true}]}'
+                    else
+                        echo '{"data":[{"name":"My VPS","source":"config","protocol":"continuity","address":"192.0.2.1","port":8443}]}'
+                    fi ;;
                 'subs list --json') echo '{"data":[]}' ;;
                 *) exit 99 ;;
             esac
             """)
         let model = AppModel(cli: CLI(binary: fixture.directory.appendingPathComponent("celare")))
         return ContinuityPairing(model: model, runner: fixture.runner)
+    }
+
+    @Test func advancedSummaryReflectsTheCurrentForm() {
+        var form = ContinuityForm()
+        #expect(form.advancedSummary == "8443 · Web only")
+        form.port = " 9443 "
+        form.allPorts = true
+        #expect(form.advancedSummary == "9443 · All public ports")
+        form.port = "65536"
+        #expect(form.advancedSummary == "Invalid port · All public ports")
+        #expect(!form.fullTunnel)
     }
 
     @Test func pairingIsExplicitAndRefreshesWithoutConnecting() async throws {
@@ -64,6 +79,39 @@ struct ContinuitySetupViewTests {
         await pairing.task?.value
         #expect(pairing.stage == .paired)
         #expect(fixture.read("retry")?.contains("--full-tunnel") == true)
+    }
+
+    @Test func aReadyHelperCannotHideASavedRoutingMismatch() async throws {
+        let fixture = try Fixture()
+        defer { fixture.clean() }
+        try fixture.helper("touch retry\necho '[ready]'")
+        let pairing = try makePairing(fixture)
+        pairing.form.target = "test"
+        pairing.start()
+        await pairing.task?.value
+        guard case .failed(let error) = pairing.stage else {
+            Issue.record("A different routing mode must not be announced as ready")
+            return
+        }
+        #expect(error.code == "routing_mismatch" && pairing.advanced)
+        #expect(!pairing.form.fullTunnel && pairing.model.chosen == nil)
+    }
+
+    @Test func staleResultsCannotConfirmAnUnreadableProfile() async throws {
+        let fixture = try Fixture()
+        defer { fixture.clean() }
+        try fixture.helper("echo '[ready]'")
+        let pairing = try makePairing(fixture)
+        pairing.form.target = "test"
+        #expect(await pairing.model.refreshNodes())
+        try fixture.script("celare", "exit 1")
+        pairing.start()
+        await pairing.task?.value
+        guard case .failed(let error) = pairing.stage else {
+            Issue.record("Stale profile cache confirmed a pairing")
+            return
+        }
+        #expect(error.code == "profile_unverified" && pairing.model.chosen == nil)
     }
 
     @Test func failedProbeReloadsTheSavedProfileWithoutClaimingSuccess() async throws {

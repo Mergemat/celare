@@ -133,8 +133,8 @@ func packetDNS(server string) (string, error) {
 // credentials or environment from launchd. Only it opens the user's keys.
 func PacketLauncher(configDir string, owner int, stats *packetstats.History, router StartRouter) func(PacketPlan) (PacketEngine, error) {
 	return func(plan PacketPlan) (PacketEngine, error) {
-		if owner <= 0 || !filepath.IsAbs(configDir) {
-			return nil, errors.New("continuity requires a non-root owner and absolute configuration directory")
+		if err := checkServiceIdentity(configDir, plan.Node, owner); err != nil {
+			return nil, err
 		}
 		account, err := user.LookupId(strconv.Itoa(owner))
 		if err != nil {
@@ -145,7 +145,7 @@ func PacketLauncher(configDir string, owner int, stats *packetstats.History, rou
 			return nil, err
 		}
 		uid, err := strconv.ParseUint(account.Uid, 10, 32)
-		if err != nil || uid == 0 || gid == 0 {
+		if err != nil || uid != uint64(owner) || gid == 0 {
 			return nil, errors.New("invalid continuity owner")
 		}
 		for path := corePath; path != "/"; path = filepath.Dir(path) {

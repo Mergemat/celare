@@ -23,8 +23,12 @@ func (a *app) statusCmd() *cobra.Command {
 			}
 			var next []string
 			switch {
+			case t.Recovering && t.Pending != nil:
+				next = []string{"celare revert " + t.Pending.ID}
 			case t.Pending != nil:
 				next = pendingNext(*t.Pending)
+			case t.Recovering:
+				next = []string{"celare status", "celare disconnect"}
 			case t.State == "down":
 				next = []string{"celare connect <node>", "celare nodes list"}
 			}
@@ -44,6 +48,8 @@ func printTunnel(w io.Writer, t api.Tunnel) {
 			line += fmt.Sprintf(" · %s → %s", t.System.Interface, t.System.Tun)
 		}
 		fmt.Fprintln(w, line)
+	} else if t.Recovering {
+		fmt.Fprintln(w, "down · reconnecting · traffic may use the ordinary network")
 	} else {
 		fmt.Fprintf(w, "down · since %s\n", since)
 	}

@@ -13,7 +13,6 @@ enum Palette {
     static let muted = adaptive(0x606571, 0xb5b9c5)
     static let blue = adaptive(0x2055dc, 0x8aafff)
     static let blueDot = blue
-    static let cobalt = Color(.sRGB, red: 32 / 255, green: 85 / 255, blue: 220 / 255)
     static let surface = adaptive(0xedeeef, 0x292b32)
     static let line = ink.opacity(0.12)
 
@@ -60,16 +59,16 @@ struct PrimaryBarStyle: ButtonStyle {
     @ViewState private var hovering = false
 
     func makeBody(configuration: Configuration) -> some View {
-        let highlighted = isEnabled && (hovering || configuration.isPressed)
+        let shade = configuration.isPressed ? 0.82 : (hovering ? 0.93 : 1.0)
         return configuration.label
             .labelStyle(BarLabelStyle())
             .font(.system(size: height > 34 ? 13.5 : 12.5, weight: .semibold))
-            .foregroundStyle(highlighted ? Color.white : Palette.paper)
+            .foregroundStyle(Palette.paper)
             .padding(.horizontal, 8)
             .frame(maxWidth: .infinity)
             .frame(height: height)
-            .background(highlighted ? Palette.cobalt : Palette.ink, in: Capsule())
-            .opacity(isEnabled ? (configuration.isPressed ? 0.84 : 1) : 0.46)
+            .background(Palette.ink, in: Capsule())
+            .opacity(isEnabled ? shade : 0.46)
             .contentShape(Capsule())
             .onHover { hovering = $0 }
     }

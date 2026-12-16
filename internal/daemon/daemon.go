@@ -122,6 +122,7 @@ type Change struct {
 // TunnelState is the running state.
 type TunnelState struct {
 	State      string    `json:"state"` // "up" or "down"
+	Recovering bool      `json:"recovering,omitempty"`
 	Node       string    `json:"node,omitempty"`
 	FullTunnel bool      `json:"fullTunnel,omitempty"`
 	Since      time.Time `json:"since"`
@@ -160,8 +161,12 @@ type Daemon struct {
 	clock  Clock
 	prober Prober
 
-	// OnSettled, if set, is called with the running spec whenever no
-	// change is left pending, i.e. whenever the state is committed.
+	// Preflight checks a proposed node locally before an explicit switch
+	// can stop a session or discard a pending recovery target.
+	Preflight func(node.Node) error
+
+	// OnSettled receives the committed intent. Losing connectivity while
+	// resuming it does not count as a request to disconnect.
 	OnSettled func(*Spec)
 
 	// op serializes transitions; mu guards the fields below so reads stay
@@ -169,12 +174,13 @@ type Daemon struct {
 	op sync.Mutex
 	mu sync.Mutex
 
-	current *Spec
-	since   time.Time
-	pending *Change
-	changes []*Change // oldest first
-	events  []Event
-	seq     int64
+	current  *Spec // attached until Stop, even if the engine has died
+	recovery *Spec // automatic restart target while detached
+	since    time.Time
+	pending  *Change
+	changes  []*Change // oldest first
+	events   []Event
+	seq      int64
 }
 
 func New(t Tunnel, c Clock, p Prober) *Daemon {
@@ -204,11 +210,22 @@ func newID() string {
 // Apply performs (or with DryRun, plans) a change. Whatever happens, the
 // tunnel is in a known state when it returns and the change says which.
 func (d *Daemon) Apply(ctx context.Context, r Request) (Change, error) {
+	return d.apply(ctx, r, false)
+}
+
+// Resume restores a committed tunnel even if Wi-Fi is still starting.
+// Only a saved request authorizes retrying a failed first start.
+func (d *Daemon) Resume(ctx context.Context, spec *Spec) error {
+	_, err := d.apply(ctx, Request{Action: Connect, Spec: spec}, true)
+	return err
+}
+
+func (d *Daemon) apply(ctx context.Context, r Request, resume bool) (Change, error) {
 	d.op.Lock()
 	defer d.op.Unlock()
 
 	d.mu.Lock()
-	pending, previous := d.pending, d.current
+	pending, previous := d.pending, d.requestedLocked()
 	d.mu.Unlock()
 
 	c := &Change{
@@ -231,7 +248,17 @@ func (d *Daemon) Apply(ctx context.Context, r Request) (Change, error) {
 			ErrPending, pending.ID, pending.Action, pending.Deadline.Format(time.RFC3339), pending.ID, pending.ID)
 	}
 
+	if !resume && previous != nil && r.Spec != nil && d.Preflight != nil {
+		if err := d.Preflight(r.Spec.Node); err != nil {
+			return Change{}, fmt.Errorf("%w: %s: %w", ErrStartFailed, describe(r.Spec), err)
+		}
+	}
+
+	d.setRecovery(nil)
 	if err := d.switchTo(r.Spec); err != nil {
+		if resume && previous == nil && errors.Is(err, ErrStartFailed) {
+			d.setRecovery(r.Spec)
+		}
 		d.settle(c, Failed, err.Error(), fmt.Sprintf("%s %s failed: %v", c.Action, describe(r.Spec), err))
 		return *c, err
 	}
@@ -239,8 +266,14 @@ func (d *Daemon) Apply(ctx context.Context, r Request) (Change, error) {
 		// The check runs to the end even if the caller hangs up: giving up
 		// early would revert a tunnel that works.
 		pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), probeTimeout)
-		err := d.prober.Probe(pctx, r.Probe)
+		var err error
+		if r.Spec == nil || d.Current() == r.Spec {
+			err = d.prober.Probe(pctx, r.Probe)
+		}
 		cancel()
+		if err == nil && r.Spec != nil && d.Current() != r.Spec {
+			err = errors.New("the engine exited during the traffic check")
+		}
 		if err != nil {
 			probeErr := fmt.Errorf("%w: nothing got through %s (%v, fetching %s)", ErrProbeFailed, describe(r.Spec), err, r.Probe)
 			if err := d.rollback(c, probeErr.Error()); err != nil {
@@ -276,11 +309,11 @@ func (d *Daemon) settle(c *Change, state State, reason, msg string) {
 	} else {
 		d.changes = appendCapped(d.changes, c)
 	}
-	current := d.current
+	requested := d.requestedLocked()
 	d.recordLocked("change."+string(state), c.ID, msg)
 	d.mu.Unlock()
 	if d.OnSettled != nil {
-		d.OnSettled(current)
+		d.OnSettled(requested)
 	}
 }
 
@@ -295,7 +328,9 @@ func appendCapped(cs []*Change, c *Change) []*Change {
 // switchTo runs under op. Stop detaches the session before cleanup and
 // Start can take time, so only publish a tunnel after Start succeeds.
 func (d *Daemon) switchTo(to *Spec) error {
-	from := d.Current()
+	d.mu.Lock()
+	from := d.current
+	d.mu.Unlock()
 	if from != nil {
 		d.setCurrent(nil)
 		if err := d.tunnel.Stop(); err != nil {
@@ -320,9 +355,25 @@ func (d *Daemon) switchTo(to *Spec) error {
 	return nil
 }
 
+func (d *Daemon) requestedLocked() *Spec {
+	if d.current != nil {
+		return d.current
+	}
+	return d.recovery
+}
+
 func (d *Daemon) setCurrent(s *Spec) {
 	d.mu.Lock()
 	d.current, d.since = s, d.clock.Now()
+	if s != nil {
+		d.recovery = nil
+	}
+	d.mu.Unlock()
+}
+
+func (d *Daemon) setRecovery(s *Spec) {
+	d.mu.Lock()
+	d.recovery = s
 	d.mu.Unlock()
 }
 
@@ -341,7 +392,22 @@ func (d *Daemon) expire(c *Change, after time.Duration) {
 // An empty reason denotes a manual request. A failed rollback can leave
 // the candidate running or the tunnel down.
 func (d *Daemon) rollback(c *Change, reason string) error {
-	if err := d.switchTo(c.from); err != nil {
+	recovering := d.Recovery() != nil
+	d.setRecovery(nil)
+	var err error
+	if recovering {
+		// A dead, unconfirmed engine still needs cleanup. It must never
+		// become the fallback if starting the previous profile fails.
+		err = d.switchTo(nil)
+	}
+	if err == nil {
+		err = d.switchTo(c.from)
+	}
+	if err != nil {
+		if recovering && errors.Is(err, ErrStartFailed) {
+			// The old committed profile is still wanted, never the expired candidate.
+			d.setRecovery(c.from)
+		}
 		err = fmt.Errorf("rollback to %s failed: %w", describe(c.from), err)
 		detail := err.Error()
 		if reason != "" {
@@ -390,7 +456,7 @@ func (d *Daemon) Confirm(id string) (Change, error) {
 	}
 	// A restart can lose a provisional tunnel. Leave its rollback timer
 	// armed instead of committing a connection that no longer exists.
-	if c.to != nil && d.Current() == nil {
+	if c.to != nil && d.Current() != c.to {
 		return Change{}, fmt.Errorf("%w: cannot confirm %s because the tunnel is down; rollback is still pending", ErrStartFailed, c.ID)
 	}
 	c.stop()
@@ -411,30 +477,76 @@ func (d *Daemon) Revert(id string) (Change, error) {
 	return *c, err
 }
 
-// Restart stops and starts the running spec again, e.g. after the
-// physical network changed. It does nothing while down or unless needed
-// still holds: the caller looked at the tunnel before other changes
-// were shut out, and may have seen one that is already gone.
+// Restart reuses the exact requested spec. Recheck the caller's observation
+// under op so a late retry cannot undo a disconnect, switch or rollback.
 func (d *Daemon) Restart(reason string, needed func() bool) error {
 	d.op.Lock()
 	defer d.op.Unlock()
-	current := d.Current()
-	if current == nil || !needed() {
+	d.mu.Lock()
+	target, pending := d.requestedLocked(), d.pending
+	d.mu.Unlock()
+	if target == nil || !needed() || pending != nil && !d.clock.Now().Before(*pending.Deadline) {
 		return nil
 	}
-	if err := d.switchTo(current); err != nil {
-		d.record("tunnel.restarted", "", fmt.Sprintf("restarting %s (%s) failed: %v", describe(current), reason, err))
+	d.setRecovery(target)
+	err := d.switchTo(target)
+	// Stop failures require cleanup. Do not stack a new session on top.
+	if err != nil && !errors.Is(err, ErrStartFailed) {
+		d.setRecovery(nil)
+	}
+	if err != nil {
+		d.record("tunnel.restarted", "", fmt.Sprintf("restarting %s (%s) failed: %v", describe(target), reason, err))
 		return err
 	}
-	d.record("tunnel.restarted", "", fmt.Sprintf("restarted %s: %s", describe(current), reason))
+	d.record("tunnel.restarted", "", fmt.Sprintf("restarted %s: %s", describe(target), reason))
 	return nil
+}
+
+// Inspect the engine even before the watcher receives its exit event.
+// Call the system tunnel without mu and check that Stop didn't detach
+// the sampled session in between. EngineExited is false after Stop.
+func (d *Daemon) snapshot() (st TunnelState, current, recovery *Spec) {
+	d.mu.Lock()
+	for {
+		current, st.Since = d.current, d.since
+		if current == nil {
+			recovery = d.recovery
+			break
+		}
+		d.mu.Unlock()
+		engine, ok := d.tunnel.(interface{ EngineExited() bool })
+		dead := ok && engine.EngineExited()
+		d.mu.Lock()
+		if current != d.current || st.Since != d.since {
+			continue
+		}
+		if dead {
+			current, recovery = nil, current
+		}
+		break
+	}
+	if d.pending != nil {
+		p := *d.pending
+		st.Pending = &p
+	}
+	d.mu.Unlock()
+	st.State, st.Recovering = "down", recovery != nil
+	if current != nil {
+		st.State, st.Node, st.FullTunnel = "up", current.NodeName, current.FullTunnel
+	}
+	return st, current, recovery
 }
 
 // Current returns the running spec, nil when down.
 func (d *Daemon) Current() *Spec {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return d.current
+	_, current, _ := d.snapshot()
+	return current
+}
+
+// Recovery identifies the exact session eligible for an automatic restart.
+func (d *Daemon) Recovery() *Spec {
+	_, _, recovery := d.snapshot()
+	return recovery
 }
 
 func (d *Daemon) record(kind, change, msg string) {
@@ -452,17 +564,7 @@ func (d *Daemon) recordLocked(kind, change, msg string) {
 }
 
 func (d *Daemon) Tunnel() TunnelState {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	st := TunnelState{State: "down", Since: d.since}
-	if d.current != nil {
-		st.State, st.Node = "up", d.current.NodeName
-		st.FullTunnel = d.current.FullTunnel
-	}
-	if d.pending != nil {
-		p := *d.pending
-		st.Pending = &p
-	}
+	st, _, _ := d.snapshot()
 	return st
 }
 

@@ -74,6 +74,8 @@ type session struct {
 	// default; only read when recovering their crashed sessions.
 	ScopedRoute *RouteSpec `json:"scopedRoute,omitempty"`
 	engine      Engine
+	// The selected route is only needed by the running session's watcher.
+	uplink netconf.Route
 }
 
 // Exec runs a command for real.
@@ -259,6 +261,7 @@ func (t *Tunnel) Start(s daemon.Spec) error {
 		Tun:          netconf.FreeTunName(ifaces),
 		Interface:    up.Interface,
 		Address:      n.Address,
+		uplink:       up,
 		ScopedRoutes: MissingScopedDefaults(routes, up.Interface),
 	}
 	clock.lap("checks")

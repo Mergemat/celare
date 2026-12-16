@@ -2,12 +2,17 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"net"
 	"path/filepath"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/Mergemat/celare/internal/api"
 	"github.com/Mergemat/celare/internal/config"
 	"github.com/Mergemat/celare/internal/daemon"
 	"github.com/Mergemat/celare/internal/netconf"
@@ -52,32 +57,6 @@ func (es *engines) last() *fakeEngine {
 type noProbe struct{}
 
 func (noProbe) Probe(context.Context, string) error { return nil }
-
-func TestWatchContinuityAcrossAddressFamilies(t *testing.T) {
-	n, err := node.ParseLink("continuity://laptop@[2001:db8::1]:8443?alt=192.0.2.10:8443")
-	if err != nil {
-		t.Fatal(err)
-	}
-	tunnel := &system.Tunnel{
-		Routes: func() ([]netconf.Route, error) {
-			return []netconf.Route{
-				{Interface: "utun4", Gateway: "fe80::1", IPv6: true},
-				{Interface: "en2", Gateway: "192.168.1.1"},
-			}, nil
-		},
-		Lookup: func(string) ([]net.IP, error) { t.Fatal("looked up a hostname during network change"); return nil, nil },
-	}
-	if next, err := watchedInterface(tunnel, n, "utun4", n.Address); err != nil || next != "en2" {
-		t.Fatalf("lost IPv6, expected the remaining IPv4 uplink, got %q %v", next, err)
-	}
-	n.Packet.Alternate = ""
-	if _, err := watchedInterface(tunnel, n, "utun4", n.Address); err == nil {
-		t.Fatal("chose a route through the tunnel or a different family without a configured gateway")
-	}
-	if next, err := watchedInterface(tunnel, node.Node{Address: "name.test"}, "utun4", "192.0.2.10"); err != nil || next != "en2" {
-		t.Fatalf("lost pinned route: %q %v", next, err)
-	}
-}
 
 // A crashed engine leaves the tunnel up on paper but carrying nothing;
 // the service must bring it back without being asked, and must not
@@ -153,5 +132,120 @@ func TestRestartDelayBacksOffAnEngineThatKeepsDying(t *testing.T) {
 	// Running a while counts as recovered.
 	if wait := r.next(now.Add(2 * time.Minute)); wait != 0 {
 		t.Errorf("wait after two quiet minutes = %s, want 0", wait)
+	}
+}
+
+func (e *fakeEngine) Check() error { return nil }
+
+// Use a virtual clock with real daemon/session transitions. No network,
+// resolver, route, DNS or installed helper is consulted by this fixture.
+func TestWatchRecovery(t *testing.T) {
+	for _, scenario := range []string{"resume", "network move", "crash", "switch", "disconnect", "shutdown"} {
+		t.Run(scenario, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				exits := make(chan struct{}, 1)
+				var engine atomic.Pointer[fakeEngine]
+				var attempts atomic.Int32
+				starts := attempts.Load
+				var offline, moved atomic.Bool
+				offline.Store(scenario == "resume")
+				iface := func() string {
+					if moved.Load() {
+						return "en1"
+					}
+					return "en0"
+				}
+				tunnel := &system.Tunnel{
+					RestorePath: filepath.Join(t.TempDir(), "restore.json"),
+					Routes: func() ([]netconf.Route, error) {
+						return []netconf.Route{{Interface: iface(), Gateway: "192.168.1.1"}}, nil
+					},
+					Interfaces:  func() ([]string, error) { return []string{"en0", "en1"}, nil },
+					ChangeRoute: func(bool, system.RouteSpec) error { return nil },
+					SetDNS:      func(bool) error { return nil },
+					StartPacket: func(system.PacketPlan) (system.PacketEngine, error) {
+						attempts.Add(1)
+						if offline.Load() {
+							return nil, errors.New("gateway unavailable")
+						}
+						e := &fakeEngine{done: make(chan struct{})}
+						engine.Store(e)
+						return e, nil
+					},
+					OnEngineExit: func() { exits <- struct{}{} },
+				}
+				defer func() { cancel(); synctest.Wait(); tunnel.Stop() }()
+				d := daemon.New(tunnel, wallClock{}, noProbe{})
+				n, err := node.ParseLink("continuity://laptop@192.0.2.10:8443")
+				if err != nil {
+					t.Fatal(err)
+				}
+				saved := &daemon.Spec{NodeName: "saved", Node: n, FullTunnel: true}
+				if err := d.Resume(ctx, saved); (err != nil) != offline.Load() {
+					t.Fatalf("resume: %v", err)
+				}
+				go watchTunnel(ctx, d, tunnel, exits)
+				synctest.Wait()
+				switch scenario {
+				case "resume":
+				case "network move":
+					moved.Store(true)
+					offline.Store(true)
+					time.Sleep(5 * time.Second)
+				default:
+					engine.Load().Close()
+					synctest.Wait()
+					if starts() != 2 || d.Current() != saved {
+						t.Fatalf("first restart: %d starts, %+v", starts(), d.Tunnel())
+					}
+					engine.Load().Close() // second crash must not spin
+				}
+				synctest.Wait()
+				before := starts()
+				if s := d.Tunnel(); s.State != "down" || !s.Recovering || s.Node != "" || d.Recovery() != saved {
+					t.Fatalf("lost requested session: %+v", s)
+				}
+				var status strings.Builder
+				printTunnel(&status, api.Tunnel{TunnelState: d.Tunnel()})
+				if !strings.Contains(status.String(), "down · reconnecting") {
+					t.Fatal(status.String())
+				}
+				time.Sleep(999 * time.Millisecond)
+				synctest.Wait()
+				if starts() != before {
+					t.Fatalf("retry fired too soon: %d -> %d", before, starts())
+				}
+				switch scenario {
+				case "switch", "disconnect", "shutdown":
+					var want *daemon.Spec
+					if scenario == "shutdown" {
+						cancel()
+					} else {
+						req := daemon.Request{Action: daemon.Disconnect}
+						if scenario == "switch" {
+							want = &daemon.Spec{NodeName: "new", Node: n}
+							req = daemon.Request{Action: daemon.Connect, Spec: want}
+							before++
+						}
+						if _, err := d.Apply(ctx, req); err != nil {
+							t.Fatal(err)
+						}
+					}
+					time.Sleep(2 * time.Minute)
+					synctest.Wait()
+					if starts() != before || d.Current() != want {
+						t.Fatalf("stale retry: %d -> %d, %+v", before, starts(), d.Tunnel())
+					}
+				default:
+					offline.Store(false)
+					time.Sleep(time.Millisecond)
+					synctest.Wait()
+					if starts() != before+1 || d.Current() != saved || d.Recovery() != nil || !d.Tunnel().FullTunnel || tunnel.Interface() != iface() {
+						t.Fatalf("did not recover committed request: %d -> %d, %+v", before, starts(), d.Tunnel())
+					}
+				}
+			})
+		})
 	}
 }

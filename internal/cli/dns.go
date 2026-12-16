@@ -15,6 +15,15 @@ import (
 
 // routingConfig renders the Xray config that routes like cfg would.
 func routingConfig(cfg config.Config) ([]byte, error) {
+	return routingConfigFor(cfg, node.Node{})
+}
+
+func routingConfigFor(cfg config.Config, n node.Node) ([]byte, error) {
+	// Only the local packet engines preserve literal addresses for rule
+	// selection. Other protocols can use a placeholder without credentials.
+	if n.Protocol != node.Continuity && n.Protocol != node.LocalSOCKS {
+		n = node.Node{Protocol: "trojan", Address: "127.0.0.1", Port: 1, Password: "x"}
+	}
 	def := cfg.Default
 	if def == "" {
 		def = config.Proxy
@@ -24,8 +33,7 @@ func routingConfig(cfg config.Config) ([]byte, error) {
 		dns = config.DefaultDNS
 	}
 	return xrayconf.Config(xrayconf.Plan{
-		// Routing doesn't depend on the node; any valid one will do.
-		Node:    node.Node{Protocol: "trojan", Address: "127.0.0.1", Port: 1, Password: "x"},
+		Node:    n,
 		Default: def,
 		Rules:   cfg.Rules,
 		DNS:     dns,

@@ -28,7 +28,7 @@ type Decision struct {
 	Port   int      `json:"port"`
 	// Network is "tcp" or "udp".
 	Network string `json:"network"`
-	// RoutedBy is what the router matched on: "ip" or "domain".
+	// RoutedBy lists inputs to rule selection: "ip", "domain" or "ip+domain".
 	RoutedBy string `json:"routedBy"`
 	// SniffOverride says a domain sniffed from the connection (TLS SNI,
 	// HTTP Host, QUIC) would replace the address, so the domain decides.
@@ -77,32 +77,39 @@ func Explain(configJSON []byte, q Query) (Decision, error) {
 	d := Decision{Target: target, Port: port, Network: network, Domain: sniffed}
 
 	ip := stdnet.ParseIP(host)
-	ipTarget := ip != nil
-	var resolved []stdnet.IP
-	var err error
-	if !ipTarget {
-		if sniffed != "" {
-			return Decision{}, fmt.Errorf("a sniffed domain only applies to an IP target, not %q", host)
-		}
-		d.Domain = host
-		resolved = lookup(host)
-		if len(resolved) > 0 {
-			ip = resolved[0]
-		}
-		if d.ResolverTag, err = resolverFor(configJSON, host); err != nil {
-			return Decision{}, err
-		}
-	}
-
 	facts, err := readFacts(configJSON)
 	if err != nil {
 		return Decision{}, err
 	}
+	ipTarget := ip != nil
+	var resolved []stdnet.IP
+	if !ipTarget {
+		if facts.literal {
+			return Decision{}, errors.New("supply the destination IP and use --domain for the name the app sends")
+		}
+		if sniffed != "" {
+			return Decision{}, fmt.Errorf("a sniffed domain only applies to an IP target, not %q", host)
+		}
+		d.Domain = host
+		if d.ResolverTag, err = resolverFor(configJSON, host); err != nil {
+			return Decision{}, err
+		}
+		// The system resolver is not a substitute for a rule's resolver.
+		// Explain can report that policy without disclosing the name.
+		if d.ResolverTag == "" {
+			resolved = lookup(host)
+			if len(resolved) > 0 {
+				ip = resolved[0]
+			}
+		}
+	}
+
 	inbound := "tun-in"
 	if q.FromDNS {
 		inbound, facts.sniffing = facts.dnsTag, false
 	}
-	d.SniffOverride = ip != nil && facts.sniffing && !slices.ContainsFunc(facts.excluded, func(n *stdnet.IPNet) bool { return n.Contains(ip) })
+	sniff := ip != nil && facts.sniffing && !slices.ContainsFunc(facts.excluded, func(n *stdnet.IPNet) bool { return n.Contains(ip) })
+	d.SniffOverride = sniff && !facts.literal
 
 	router, closeFn, err := routerOf(configJSON)
 	if err != nil {
@@ -111,14 +118,27 @@ func Explain(configJSON []byte, q Query) (Decision, error) {
 	defer closeFn()
 
 	var route routing.Route
-	if d.Domain != "" && (ip == nil || d.SniffOverride) {
+	if d.Domain != "" && sniff && facts.literal {
+		// TUN RouteOnly keeps the original IP and attaches RouteTarget
+		// for domain rules. Neither one has priority over rule order.
+		d.RoutedBy, d.IPs = "ip+domain", []string{ip.String()}
+		route, err = pickSessionRoute(router, inbound, &session.Outbound{
+			Target:      dest(net.IPAddress(ip), port, network),
+			RouteTarget: dest(net.DomainAddress(d.Domain), port, network),
+		}, nil)
+	} else if d.Domain != "" && (ip == nil || d.SniffOverride) {
 		d.RoutedBy = "domain"
 		route, err = pickRoute(router, inbound, dest(net.DomainAddress(d.Domain), port, network), nil)
-		if err != nil {
-			// IPIfNonMatch: no rule matched the domain, so Xray resolves it
-			// and tries the IP rules on its addresses.
+		if errors.Is(err, common.ErrNoClue) && facts.ipFallback {
+			// Only IPIfNonMatch retries on resolved addresses. Exclude
+			// protected names even when supplied as an IP target's SNI.
 			if ipTarget {
-				resolved = lookup(d.Domain)
+				if d.ResolverTag, err = resolverFor(configJSON, d.Domain); err != nil {
+					return Decision{}, err
+				}
+				if d.ResolverTag == "" {
+					resolved = lookup(d.Domain)
+				}
 			}
 			route, err = pickRoute(router, inbound, dest(net.DomainAddress(d.Domain), port, network), resolved)
 		}
@@ -205,7 +225,10 @@ func dest(addr net.Address, port int, network string) net.Destination {
 }
 
 func pickRoute(router *xrouter.Router, inbound string, target net.Destination, ips []stdnet.IP) (routing.Route, error) {
-	ob := &session.Outbound{Target: target}
+	return pickSessionRoute(router, inbound, &session.Outbound{Target: target}, ips)
+}
+
+func pickSessionRoute(router *xrouter.Router, inbound string, ob *session.Outbound, ips []stdnet.IP) (routing.Route, error) {
 	ctx := session.ContextWithInbound(context.Background(), &session.Inbound{Tag: inbound})
 	ctx = session.ContextWithOutbounds(ctx, []*session.Outbound{ob})
 	// Explain does the lookups itself, so they need no running Xray.
@@ -227,6 +250,8 @@ func lookup(host string) []stdnet.IP {
 type facts struct {
 	dnsTag        string
 	sniffing      bool
+	literal       bool
+	ipFallback    bool
 	excluded      []*stdnet.IPNet
 	firstOutbound string
 }
@@ -235,9 +260,11 @@ type facts struct {
 // inbound's sniffing settings, the DNS client's tag and the first outbound.
 func readFacts(configJSON []byte) (facts, error) {
 	var cfg struct {
+		Routing  struct{ DomainStrategy string }
 		Inbounds []struct {
 			Tag      string `json:"tag"`
 			Sniffing struct {
+				RouteOnly   bool     `json:"routeOnly"`
 				Enabled     bool     `json:"enabled"`
 				IPsExcluded []string `json:"ipsExcluded"`
 			} `json:"sniffing"`
@@ -252,7 +279,7 @@ func readFacts(configJSON []byte) (facts, error) {
 	if err := json.Unmarshal(configJSON, &cfg); err != nil {
 		return facts{}, err
 	}
-	f := facts{dnsTag: cfg.DNS.Tag}
+	f := facts{dnsTag: cfg.DNS.Tag, ipFallback: cfg.Routing.DomainStrategy == "IPIfNonMatch"}
 	if len(cfg.Outbounds) > 0 {
 		f.firstOutbound = cfg.Outbounds[0].Tag
 	}
@@ -261,6 +288,7 @@ func readFacts(configJSON []byte) (facts, error) {
 			continue
 		}
 		f.sniffing = in.Sniffing.Enabled
+		f.literal = in.Sniffing.RouteOnly
 		for _, m := range in.Sniffing.IPsExcluded {
 			if _, n, err := stdnet.ParseCIDR(m); err == nil {
 				f.excluded = append(f.excluded, n)

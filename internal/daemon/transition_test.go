@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Mergemat/celare/internal/daemon"
+	"github.com/Mergemat/celare/internal/node"
 )
 
 // Stop detaches the session before cleanup, even when cleanup fails.
@@ -40,6 +41,87 @@ func checkDown(t *testing.T, d *daemon.Daemon) {
 	t.Helper()
 	if st := d.Tunnel(); st.State != "down" || st.Node != "" || st.FullTunnel || d.Current() != nil {
 		t.Errorf("expected no running tunnel, got %+v", st)
+	}
+}
+
+func TestSwitchPreflightPreservesSession(t *testing.T) {
+	tun, clock := &transitionTunnel{}, &fakeClock{}
+	d := daemon.New(tun, clock, nil)
+	active := spec("working")
+	connect(t, d, daemon.Request{Action: daemon.Connect, Spec: active})
+	tun.onStop = func() error { t.Fatal("stopped the current VPN"); return nil }
+	tun.onStart = func(daemon.Spec) error { t.Fatal("started another VPN"); return nil }
+	d.OnSettled = func(*daemon.Spec) { t.Fatal("changed the saved target") }
+	invalid := errors.New("expired certificate")
+	calls := 0
+	d.Preflight = func(n node.Node) error {
+		calls++
+		if n.Protocol != node.Continuity {
+			t.Fatalf("wrong candidate: %v", n.Protocol)
+		}
+		return invalid
+	}
+	before := d.Tunnel()
+	for _, action := range []daemon.Action{daemon.Connect, daemon.Apply} {
+		next := spec("candidate")
+		if action == daemon.Apply {
+			next = spec(active.NodeName)
+		}
+		next.Node.Protocol = node.Continuity
+		for _, confirm := range []time.Duration{0, time.Minute} {
+			r := daemon.Request{Action: action, Spec: next, ConfirmWithin: confirm, DryRun: true}
+			if c := connect(t, d, r); c.State != daemon.Planned {
+				t.Fatalf("dry run: %+v", c)
+			}
+			r.DryRun = false
+			c, err := d.Apply(t.Context(), r)
+			if !errors.Is(err, invalid) || !errors.Is(err, daemon.ErrStartFailed) || c.ID != "" {
+				t.Fatalf("%s with confirm %v: %+v, %v", action, confirm, c, err)
+			}
+		}
+	}
+	if calls != 4 || d.Tunnel() != before || d.Current() != active || len(d.Changes()) != 1 || len(clock.fires) != 0 {
+		t.Fatalf("preflights=%d, tunnel=%+v, changes=%d, timers=%d", calls, d.Tunnel(), len(d.Changes()), len(clock.fires))
+	}
+}
+
+func TestSwitchPreflightPreservesRecovery(t *testing.T) {
+	d, tun, _ := newDaemon(t)
+	saved := spec("saved")
+	tun.failFor = saved.NodeName
+	invalid := errors.New("missing identity")
+	d.Preflight = func(node.Node) error { return invalid }
+	if err := d.Resume(t.Context(), saved); !errors.Is(err, daemon.ErrStartFailed) || d.Recovery() != saved {
+		t.Fatalf("expected deferred resume: %v, %+v", err, d.Tunnel())
+	}
+	if _, err := d.Apply(t.Context(), daemon.Request{Action: daemon.Connect, Spec: spec("broken")}); !errors.Is(err, invalid) || d.Recovery() != saved {
+		t.Fatalf("lost recovery target: %v, %+v", err, d.Tunnel())
+	}
+	tun.failFor = ""
+	if err := d.Restart("online", func() bool { return true }); err != nil || d.Current() != saved {
+		t.Fatalf("restart: %v, %+v", err, d.Tunnel())
+	}
+	connect(t, d, daemon.Request{Action: daemon.Disconnect})
+	checkDown(t, d)
+}
+
+func TestSwitchPreflightRespectsPendingChange(t *testing.T) {
+	d, _, clock := newDaemon(t)
+	active, trial := spec("active"), spec("trial")
+	connect(t, d, daemon.Request{Action: daemon.Connect, Spec: active})
+	d.Preflight = func(n node.Node) error {
+		if n.Name != trial.NodeName {
+			t.Fatalf("unexpected preflight of %s", n.Name)
+		}
+		return nil
+	}
+	connect(t, d, daemon.Request{Action: daemon.Connect, Spec: trial, ConfirmWithin: time.Minute})
+	if _, err := d.Apply(t.Context(), daemon.Request{Action: daemon.Connect, Spec: spec("other")}); !errors.Is(err, daemon.ErrPending) {
+		t.Fatalf("expected pending change to take precedence: %v", err)
+	}
+	clock.fireAll()
+	if d.Current() != active || d.Tunnel().Pending != nil {
+		t.Fatalf("failed to restore previous session: %+v", d.Tunnel())
 	}
 }
 
@@ -210,5 +292,108 @@ func TestLostPendingTunnelCannotBeConfirmed(t *testing.T) {
 	clock.fireAll()
 	if st := d.Tunnel(); st.State != "up" || st.Node != "first" || st.Pending != nil {
 		t.Fatalf("lost automatic rollback after a failed restart: %+v", st)
+	}
+}
+
+type observedTunnel struct {
+	transitionTunnel
+	exited bool
+}
+
+func (f *observedTunnel) EngineExited() bool { return f.exited }
+func (f *observedTunnel) Start(s daemon.Spec) error {
+	f.exited = false
+	return f.transitionTunnel.Start(s)
+}
+
+func TestEngineDeathPrecedesWatcherAndRollback(t *testing.T) {
+	tun, clock := &observedTunnel{}, &fakeClock{}
+	d := daemon.New(tun, clock, nil)
+	first, candidate := spec("saved"), spec("trial")
+	candidate.FullTunnel = true
+	connect(t, d, daemon.Request{Action: daemon.Connect, Spec: first})
+	c := connect(t, d, daemon.Request{Action: daemon.Connect, Spec: candidate, ConfirmWithin: time.Minute})
+	tun.exited = true
+	checkDown(t, d)
+	if s := d.Tunnel(); !s.Recovering || s.Pending == nil || d.Recovery() != candidate {
+		t.Fatalf("expected immediate loss before the exit notification: %+v", s)
+	}
+	if _, err := d.Confirm(c.ID); !errors.Is(err, daemon.ErrStartFailed) {
+		t.Fatalf("confirmed a dead engine: %v", err)
+	}
+	// Neither profile can start until after the trial has expired.
+	tun.onStart = func(daemon.Spec) error { return errors.New("offline") }
+	if err := d.Restart("engine exited", tun.EngineExited); !errors.Is(err, daemon.ErrStartFailed) {
+		t.Fatalf("expected failed restart, got %v", err)
+	}
+	clock.fireAll()
+	if s := d.Tunnel(); s.Pending != nil || !s.Recovering || d.Recovery() != first {
+		t.Fatalf("rollback must recover only the original request: %+v", s)
+	}
+	tun.onStart = nil
+	if err := d.Restart("delayed retry", func() bool { return d.Recovery() == candidate }); err != nil || tun.Running() != "" {
+		t.Fatalf("stale restart: %v, running %s", err, tun.Running())
+	}
+	if err := d.Restart("network returned", func() bool { return d.Recovery() == first }); err != nil || d.Current() != first || d.Recovery() != nil {
+		t.Fatalf("failed to recover original request: %v, %+v", err, d.Tunnel())
+	}
+}
+
+func TestFailedNewConnectionDoesNotAuthorizeRecovery(t *testing.T) {
+	d, tun, _ := newDaemon(t)
+	tun.failFor = "broken"
+	_, err := d.Apply(t.Context(), daemon.Request{Action: daemon.Connect, Spec: spec("broken")})
+	if !errors.Is(err, daemon.ErrStartFailed) || d.Tunnel().Recovering || d.Recovery() != nil {
+		t.Fatalf("unexpected retry after failed connect: %+v, %v", d.Tunnel(), err)
+	}
+}
+
+func TestSuccessfulTrafficCheckCannotMaskEngineDeath(t *testing.T) {
+	tun := &observedTunnel{}
+	d := daemon.New(tun, &fakeClock{}, probeFunc(func(context.Context, string) error {
+		tun.exited = true
+		return nil
+	}))
+	c, err := d.Apply(t.Context(), daemon.Request{Action: daemon.Connect, Spec: spec("trial"), Probe: "https://example.test"})
+	if !errors.Is(err, daemon.ErrProbeFailed) || c.State != daemon.Reverted || d.Recovery() != nil || tun.Running() != "" {
+		t.Fatalf("committed a dead session: %+v, %v", c, err)
+	}
+}
+
+func TestExpiryDoesNotRestartDeadCandidateOnRollbackFailure(t *testing.T) {
+	tun, clock := &observedTunnel{}, &fakeClock{}
+	d := daemon.New(tun, clock, nil)
+	first, candidate := spec("saved"), spec("trial")
+	connect(t, d, daemon.Request{Action: daemon.Connect, Spec: first})
+	connect(t, d, daemon.Request{Action: daemon.Connect, Spec: candidate, ConfirmWithin: time.Second})
+	tun.exited, tun.failFor = true, first.NodeName
+	clock.fireAll() // expires before the watcher gets an exit notification
+	if s := d.Tunnel(); s.Pending != nil || !s.Recovering || d.Recovery() != first || tun.Running() != "" {
+		t.Fatalf("restarted an expired trial: %+v, running %q", s, tun.Running())
+	}
+}
+
+type sampledTunnel struct {
+	fakeTunnel
+	sampling, resume chan struct{}
+}
+
+func (t *sampledTunnel) EngineExited() bool {
+	close(t.sampling)
+	<-t.resume
+	return false // as system.Tunnel reports after Stop detaches its session
+}
+
+func TestExitSampleCannotResurrectDisconnectedStatus(t *testing.T) {
+	tun := &sampledTunnel{sampling: make(chan struct{}), resume: make(chan struct{})}
+	d := daemon.New(tun, &fakeClock{}, nil)
+	connect(t, d, daemon.Request{Action: daemon.Connect, Spec: spec("saved")})
+	status := make(chan daemon.TunnelState, 1)
+	go func() { status <- d.Tunnel() }()
+	<-tun.sampling
+	connect(t, d, daemon.Request{Action: daemon.Disconnect})
+	close(tun.resume)
+	if s := <-status; s.State != "down" || s.Recovering || s.Node != "" {
+		t.Fatalf("stale status after disconnect: %+v", s)
 	}
 }

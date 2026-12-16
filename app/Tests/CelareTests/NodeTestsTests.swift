@@ -79,7 +79,7 @@ struct NodeTestsTests {
         #expect(model.error == nil)
     }
 
-    @Test func firstFullTunnelReplyWaitsForANodeUsingGlobalRules() async throws {
+    @Test func automaticConnectProbesOnlyNodesUsingGlobalRules() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         let model = AppModel(cli: fixture.cli)
@@ -88,10 +88,10 @@ struct NodeTestsTests {
         model.nodes = [full, node("delayed")]
         let task = Task { await model.connect() }
         for _ in 0..<500 {
-            if model.latency["fast"] != nil { break }
+            if model.testingNodes.contains("delayed") { break }
             try await Task.sleep(for: .milliseconds(10))
         }
-        #expect(model.latency["fast"]?.ok == true)
+        #expect(model.latency["fast"] == nil && model.testingNodes == ["delayed"])
         #expect(model.waitingForNode && model.chosen == nil)
         try Data().write(to: fixture.directory.appendingPathComponent("release"))
         await task.value
@@ -143,17 +143,25 @@ struct NodeTestsTests {
         #expect(model.busy == nil)
     }
 
-    @Test func openingTheMenuMeasuresOnlyOnceResultsAreStale() async throws {
+    @Test func openingTheMenuOnlyMeasuresTheActiveProfileWhenStale() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         let model = AppModel(cli: fixture.cli)
-        model.nodes = [node("fast")]
+        model.nodes = [node("fast"), node("broken")]
         model.nodesLoaded = true
         model.tunnel = Tunnel(state: "down", node: nil, since: .now, pending: nil,
-                              version: "test", lastNode: nil, system: nil)
+                              version: "test", lastNode: "fast", system: nil)
 
         await model.measureIfStale()
+        #expect(model.latency.isEmpty)
+        model.tunnel?.recovering = true
+        await model.measureIfStale()
+        #expect(model.latency.isEmpty)
+        model.tunnel = Tunnel(state: "up", node: "fast", since: .now, pending: nil,
+                              version: "test", lastNode: "fast", system: nil)
+        await model.measureIfStale()
         #expect(model.latency["fast"]?.latencyMs == 15)
+        #expect(model.latency["broken"] == nil)
         #expect(model.notice == nil)
 
         model.latency = [:]
@@ -162,6 +170,28 @@ struct NodeTestsTests {
 
         await model.measureIfStale(now: .now.addingTimeInterval(AppModel.staleAfter + 5))
         #expect(model.latency["fast"]?.ok == true)
+    }
+
+    @Test func importingASubscriptionDoesNotProbeItsServers() async throws {
+        let f = try ContinuitySetupTests.Fixture()
+        defer { f.clean() }
+        try f.script("celare", """
+            case "$1 $2" in
+              'config init') echo '{"data":{"path":"config.toml"}}' ;;
+              'subs add') echo '{"data":{}}' ;;
+              'subs list') echo '{"data":[]}' ;;
+              'nodes list') echo '{"data":[{"name":"new","protocol":"trojan","source":"config","address":"192.0.2.9","port":443}]}' ;;
+              'nodes test') echo contacted >> probes; echo '{"data":{"results":[{"node":"new","ok":true,"latencyMs":19}]}}' ;;
+              *) exit 1 ;;
+            esac
+            """)
+        let model = AppModel(cli: CLI(binary: f.directory.appendingPathComponent("celare")))
+        #expect(await model.add("https://example.test/feed"))
+        #expect(model.nodes.map(\.name) == ["new"])
+        await Task.yield()
+        #expect(model.testingNodes.isEmpty && f.read("probes") == nil && model.latency.isEmpty)
+        await model.testNodes()
+        #expect(f.read("probes") == "contacted\n" && model.latency["new"]?.ok == true)
     }
 
     private func node(_ name: String) -> NodeView {

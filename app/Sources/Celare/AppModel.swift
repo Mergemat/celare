@@ -44,9 +44,7 @@ final class AppModel {
     var testingNodes: Set<String> = []
     var downloading: String?
     var downloads: [NodeView: DownloadResult] = [:]
-    /// When every node was last measured. Opening the menu measures again
-    /// once this is older than `staleAfter`.
-    var measuredAt: Date?
+    private var measuredAt: [NodeView: Date] = [:]
     static let staleAfter: TimeInterval = 600
     var busy: String? {
         didSet { if busy != nil { waitingForNode = false } }
@@ -170,19 +168,27 @@ final class AppModel {
         case .failure(let f):
             (tunnel, statusError) = (nil, f)
         }
-        if tunnel?.state != "down" || tunnel?.pending != nil { waitingForNode = false }
+        if tunnel?.state != "down" || tunnel?.pending != nil || tunnel?.isRecovering == true {
+            waitingForNode = false
+        }
     }
 
-    func refreshNodes() async {
+    @discardableResult
+    func refreshNodes() async -> Bool {
+        var refreshed = true
         do {
             nodes = try await cli.run(["nodes", "list"], as: [NodeView].self)
         } catch let failure as CLI.Failure where failure.code == "config_missing" {
             nodes = []
-        } catch {}
+        } catch { refreshed = false }
         subscriptions = (try? await cli.run(["subs", "list"], as: [Subscription].self)) ?? []
-        downloads = downloads.filter { nodes.contains($0.key) }
-        latency = latency.filter { name, _ in nodes.contains { $0.name == name } }
+        let saved = Set(nodes)
+        downloads = downloads.filter { saved.contains($0.key) }
+        measuredAt = measuredAt.filter { saved.contains($0.key) }
+        let measured = Set(measuredAt.keys.map(\.name))
+        latency = latency.filter { measured.contains($0.key) }
         nodesLoaded = true
+        return refreshed
     }
 
     /// Loads everything synchronously, for snapshots of the live state.
@@ -208,7 +214,8 @@ final class AppModel {
     }
 
     /// Adds subscription URLs and share links, one per line, creating
-    /// config.toml on first use. Measures what was added.
+    /// config.toml on first use. A subscription can name arbitrary
+    /// endpoints, so importing one must not probe its entire contents.
     func add(_ input: String) async -> Bool {
         let links = Links.find(in: input)
         guard !links.isEmpty else {
@@ -240,7 +247,6 @@ final class AppModel {
         error = failure
         guard !added.isEmpty else { return failure == nil }
         say(added.count == 1 ? "Added \(added[0])" : "Added \(added.count) nodes")
-        Task { await testNodes(added) }
         return failure == nil
     }
 
@@ -262,7 +268,7 @@ final class AppModel {
     /// A manual pick also takes over a pending Connect request.
     func choose(_ node: String) async {
         chosen = node
-        guard waitingForNode || (tunnel?.isUp == true && tunnel?.node != node) else { return }
+        guard waitingForNode || tunnel?.isRecovering == true || (tunnel?.isUp == true && tunnel?.node != node) else { return }
         await connect(node)
     }
 
@@ -273,7 +279,7 @@ final class AppModel {
         guard let target = node ?? connectTarget else {
             guard !needsNodeChoice else { return }
             waitingForNode = true
-            await testNodes()
+            await testNodes(nodes.filter { $0.fullTunnel != true }.map(\.name))
             return
         }
         chosen = target
@@ -286,23 +292,36 @@ final class AppModel {
     func confirm(_ id: String) async { await perform("Keeping…", ["confirm", id]) }
     func revert(_ id: String) async { await perform("Reverting…", ["revert", id]) }
 
-    /// Measures every node when the menu opens and the last results are
-    /// old, so rows show speed without anyone asking.
+    /// Probes authenticate on the physical uplink. Opening the menu should
+    /// never reveal this device to an inactive server.
     func measureIfStale(now: Date = .now) async {
-        guard phase == .ready, connecting == nil else { return }
-        if let measuredAt, now.timeIntervalSince(measuredAt) < Self.staleAfter { return }
-        await testNodes()
+        guard phase == .ready, connecting == nil, let tunnel, tunnel.isUp, tunnel.pending == nil,
+              let active = nodes.first(where: { $0.name == tunnel.node }) else { return }
+        if let last = measuredAt[active], now.timeIntervalSince(last) < Self.staleAfter { return }
+        await testNodes([active.name])
+    }
+
+    /// The daemon may be running a different revision of a saved profile.
+    func skipsRules(for name: String) -> Bool {
+        if let tunnel, tunnel.isUp, tunnel.node == name {
+            return tunnel.fullTunnel == true
+        }
+        if let pending = tunnel?.pending?.to, pending.node == name {
+            return pending.fullTunnel == true
+        }
+        return nodes.first(where: { $0.name == name })?.fullTunnel == true
     }
 
     /// Each row owns its pending state. A second request can refresh rows
     /// that have finished without duplicating the probes still in flight.
     func testNodes(_ only: [String]? = nil) async {
         guard busy == nil, !nodes.isEmpty else { return }
-        if only == nil { measuredAt = .now }
+        let requested = only.map { Set($0) }
         var tests: [Task<Void, Never>] = []
-        for name in only ?? nodes.map(\.name) {
-            guard testingNodes.insert(name).inserted else { continue }
-            tests.append(Task { await measure(name) })
+        for node in nodes {
+            guard requested?.contains(node.name) != false,
+                  testingNodes.insert(node.name).inserted else { continue }
+            tests.append(Task { await measure(node) })
         }
         for test in tests { await test.value }
     }
@@ -324,10 +343,13 @@ final class AppModel {
         }
     }
 
-    private func measure(_ name: String) async {
-        let result = await cli.testNode(name)
-        testingNodes.remove(name)
-        if nodes.contains(where: { $0.name == name }) { latency[name] = result }
+    private func measure(_ node: NodeView) async {
+        let result = await cli.testNode(node.name)
+        testingNodes.remove(node.name)
+        if nodes.contains(node), result.node == node.name {
+            measuredAt[node] = .now
+            latency[node.name] = result
+        }
 
         guard waitingForNode else { return }
         if let target = fastest?.node {

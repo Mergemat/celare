@@ -2,7 +2,9 @@ package api_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -200,9 +202,20 @@ func TestCommittedStateSurvivesARestart(t *testing.T) {
 	e := serve(t, configTOML)
 	mustChange(t, e.client, api.ChangeRequest{Action: "connect", Node: "osaka"})
 	restarted := env{tun: &fakeTunnel{}, dir: e.dir, sock: e.sock + "2"}
-	start(t, restarted)
+	client := start(t, restarted)
 	if restarted.tun.running != "osaka" {
 		t.Errorf("after restart running %q, want osaka", restarted.tun.running)
+	}
+	mustChange(t, client, api.ChangeRequest{Action: daemon.Disconnect})
+	disconnected := env{tun: &fakeTunnel{}, dir: e.dir, sock: e.sock + "3"}
+	client = start(t, disconnected)
+	st, err := client.Tunnel(ctx)
+	if err != nil || st.State != "down" || st.Recovering || st.LastNode != "osaka" {
+		t.Fatalf("restart after explicit disconnect: %+v, %v", st, err)
+	}
+	mustChange(t, client, api.ChangeRequest{Action: daemon.Connect})
+	if disconnected.tun.running != "osaka" {
+		t.Fatalf("bare reconnect selected %q, want osaka", disconnected.tun.running)
 	}
 }
 
@@ -302,5 +315,46 @@ func TestFailedTrafficCheckCarriesTheDiagnosis(t *testing.T) {
 	}
 	if apiErr.Change == nil || apiErr.Change.State != daemon.Reverted {
 		t.Errorf("change = %+v, want the reverted change attached", apiErr.Change)
+	}
+}
+
+type offlineTunnel struct{ fakeTunnel }
+
+func (f *offlineTunnel) Start(daemon.Spec) error { return errors.New("no network") }
+
+func TestResumeOfflinePreservesRequestUntilDisconnect(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "state.json")
+	for name, data := range map[string]string{
+		"config.toml": configTOML,
+		"state.json":  `{"connected":true,"node":"osaka"}`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	restart := func(tun daemon.Tunnel) *api.Server {
+		return &api.Server{Daemon: daemon.New(tun, realClock{}, okProbe{}), ConfigDir: dir, StatePath: path}
+	}
+	srv := restart(&offlineTunnel{})
+	if err := srv.Resume(t.Context()); !errors.Is(err, daemon.ErrStartFailed) {
+		t.Fatalf("expected an offline start, got %v", err)
+	}
+	state := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(state, httptest.NewRequest("GET", "/v1/tunnel", nil))
+	var got api.Tunnel
+	if err := json.Unmarshal(state.Body.Bytes(), &got); err != nil || got.State != "down" || got.Node != "" || !got.Recovering || got.LastNode != "osaka" {
+		t.Fatalf("incorrect recovery status: %s, %v", state.Body, err)
+	}
+	again := restart(&offlineTunnel{})
+	if err := again.Resume(t.Context()); !errors.Is(err, daemon.ErrStartFailed) || again.Daemon.Recovery() == nil {
+		t.Fatalf("lost committed profile on reboot: %v", err)
+	}
+	if _, err := again.Daemon.Apply(t.Context(), daemon.Request{Action: daemon.Disconnect}); err != nil || again.Daemon.Recovery() != nil {
+		t.Fatalf("disconnect failed to cancel recovery: %v", err)
+	}
+	online := restart(&fakeTunnel{})
+	if err := online.Resume(t.Context()); err != nil || online.Daemon.Current() != nil || online.Daemon.Recovery() != nil {
+		t.Fatalf("reconnected after explicit disconnect: %+v, %v", online.Daemon.Tunnel(), err)
 	}
 }

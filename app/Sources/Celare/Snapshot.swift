@@ -69,6 +69,13 @@ enum Snapshot {
             model.appVersion = "0.3.2"
             model.tunnel = Tunnel(state: "down", node: nil, since: Date(), pending: nil, version: "0.3.0",
                                   lastNode: nil, system: nil)
+        case "expiring":
+            nodes[0] = NodeView(name: "Home gateway", source: "config", protocol: "continuity",
+                                address: "2001:db8::1", port: 8443, transport: nil, security: nil,
+                                fullTunnel: true, continuityExpiresAt: .now.addingTimeInterval(3.5 * 86400))
+            model.nodes = nodes
+            model.latency = measured
+            model.tunnel = tunnel(up: true)
         case "full":
             let name = "My VPS"
             nodes[0] = NodeView(name: name, source: "config", protocol: "continuity", address: "2001:db8::1",
@@ -77,7 +84,12 @@ enum Snapshot {
             model.latency = measured
             model.latency[name] = TestResult(node: name, ok: true, latencyMs: 96, error: nil)
             model.tunnel = Tunnel(state: "up", node: name, since: Date().addingTimeInterval(-300),
-                                  pending: nil, version: nil, lastNode: name, system: SystemInfo(interface: "en0", tun: nil))
+                                  pending: nil, version: nil, lastNode: name, system: SystemInfo(interface: "en0", tun: nil),
+                                  fullTunnel: true)
+        case "recovering":
+            model.tunnel = Tunnel(state: "down", node: nil, since: .now, pending: nil, version: nil,
+                                  lastNode: "home", system: nil, recovering: true)
+            model.nodes = nodes
         case "down":
             model.tunnel = tunnel(up: false)
             model.nodes = nodes

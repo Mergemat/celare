@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -39,15 +38,32 @@ func TestContinuitySharedPolicyMatchesCelare(t *testing.T) {
 			t.Fatal(err)
 		}
 		var a, b struct {
-			Routing, DNS json.RawMessage
-			Outbounds    []struct {
+			Routing struct {
+				DomainStrategy string
+				Rules          json.RawMessage
+			}
+			DNS       json.RawMessage
+			Outbounds []struct {
 				Tag            string
 				StreamSettings *struct{ Sockopt *struct{ Interface string } }
 			}
-			Inbounds []struct{ Sniffing struct{ RouteOnly bool } }
+			Inbounds []struct {
+				Sniffing struct {
+					RouteOnly   bool
+					IPsExcluded []string
+				}
+			}
 		}
-		if json.Unmarshal(orig, &a) != nil || json.Unmarshal(plan.routing, &b) != nil || !reflect.DeepEqual(a.Routing, b.Routing) || !reflect.DeepEqual(a.DNS, b.DNS) || b.Outbounds[0].Tag != string(d) || !b.Inbounds[0].Sniffing.RouteOnly {
+		if json.Unmarshal(orig, &a) != nil || json.Unmarshal(plan.routing, &b) != nil ||
+			len(a.Routing.Rules) == 0 || !bytes.Equal(a.Routing.Rules, b.Routing.Rules) ||
+			!bytes.Equal(a.DNS, b.DNS) || b.Outbounds[0].Tag != string(d) {
 			t.Fatalf("routing drift with default %s", d)
+		}
+		// Only the shared packet router already has the original literal
+		// IP as well as a name. Match both without a second resolution.
+		if a.Routing.DomainStrategy != "IPIfNonMatch" || b.Routing.DomainStrategy != "AsIs" ||
+			!b.Inbounds[0].Sniffing.RouteOnly || len(b.Inbounds[0].Sniffing.IPsExcluded) != 0 {
+			t.Fatal("unexpected target handling")
 		}
 		for _, o := range b.Outbounds {
 			if o.Tag == "direct" && (o.StreamSettings == nil || o.StreamSettings.Sockopt == nil || o.StreamSettings.Sockopt.Interface != sess.Interface) {

@@ -507,6 +507,7 @@ func runDaemon(ctx context.Context, configDir string, owner int, socket string) 
 		log.Printf("recovering a crashed session: %v", err)
 	}
 	d := daemon.New(tunnel, wallClock{}, systemProbe{})
+	d.Preflight = system.IdentityPreflight(configDir, owner)
 	srv := &api.Server{
 		Diagnose:  diagnose(tunnel),
 		Version:   Version,
@@ -545,52 +546,62 @@ func watchTunnel(ctx context.Context, d *daemon.Daemon, t *system.Tunnel, engine
 	tick := time.NewTicker(5 * time.Second)
 	defer tick.Stop()
 	var delay restartDelay
+	var previous *daemon.Spec
+	var retry <-chan time.Time
+	var observed system.UplinkChange
 	for {
+		// An exit or a failed start leaves a target even after Stop has
+		// detached the session. Keep polling for changes during backoff.
+		target := d.Recovery()
+		if target == nil {
+			retry = nil
+		} else {
+			if target != previous {
+				previous, delay, retry = target, restartDelay{}, nil
+				if t.Interface() == "" {
+					// A resume or network restart just failed.
+					delay.last = time.Now()
+				}
+			}
+			if retry == nil {
+				wait := delay.next(time.Now())
+				log.Printf("restarting the tunnel in %s", wait)
+				retry = time.After(wait)
+			}
+		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-engineExits:
-			wait := delay.next(time.Now())
-			log.Printf("restarting the tunnel in %s", wait)
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(wait):
-			}
-			if err := d.Restart("the engine exited", t.EngineExited); err != nil {
-				log.Printf("restart after the engine exited: %v", err)
+			continue // recheck the actual engine, ignoring stale notifications
+		case <-retry:
+			retry = nil
+			if err := d.Restart("recovering the tunnel", func() bool {
+				return ctx.Err() == nil && d.Recovery() == target
+			}); err != nil {
+				log.Print("tunnel recovery failed, check celare status")
 			}
 			continue
 		case <-tick.C:
 		}
-		bound := t.Interface()
-		if bound == "" {
-			continue
-		}
 		current := d.Current()
 		if current == nil {
+			observed = system.UplinkChange{}
 			continue
 		}
-		next, err := watchedInterface(t, current.Node, t.TunName(), t.ServerAddress())
-		if err != nil || next == bound {
+		change := t.UplinkChange(current.Node)
+		if !change.Ready(observed) {
+			observed = change
 			continue
 		}
-		reason := fmt.Sprintf("upstream moved from %s to %s", bound, next)
-		if err := d.Restart(reason, func() bool { return d.Current() == current && t.Interface() == bound }); err != nil && !errors.Is(err, context.Canceled) {
-			log.Printf("restart after network change: %v", err)
+		observed = system.UplinkChange{}
+		if err := d.Restart("upstream route changed", func() bool {
+			// The route or session can change while waiting for another operation.
+			return ctx.Err() == nil && d.Current() == current && t.UplinkChange(current.Node) == change
+		}); err != nil && !errors.Is(err, context.Canceled) {
+			log.Print("restart after network change failed, check celare status")
 		}
 	}
-}
-
-// Keep using the pinned server for name-based profiles. Continuity has
-// literal addresses and can move to an uplink with only the other family.
-func watchedInterface(t *system.Tunnel, n node.Node, ours, pinned string) (string, error) {
-	if n.Protocol == node.Continuity && n.Packet.Alternate != "" {
-		_, route, err := t.ResolveUpstream(n, ours)
-		return route.Interface, err
-	}
-	route, err := t.Upstream(ours, pinned)
-	return route.Interface, err
 }
 
 // restartDelay spaces out restarts of an engine that keeps exiting: the

@@ -2,6 +2,7 @@ import Foundation
 
 struct Endpoint: Decodable, Sendable, Hashable {
     let node: String
+    var fullTunnel: Bool?
 }
 
 struct Change: Decodable, Sendable, Identifiable, Hashable {
@@ -45,8 +46,11 @@ struct Tunnel: Decodable, Sendable, Hashable {
     let version: String?
     let lastNode: String?
     let system: SystemInfo?
+    var fullTunnel: Bool?
+    var recovering: Bool?
 
-    var isUp: Bool { state == "up" }
+    var isUp: Bool { state == "up" && recovering != true }
+    var isRecovering: Bool { recovering == true }
 }
 
 struct NodeView: Decodable, Sendable, Identifiable, Hashable {
@@ -59,6 +63,8 @@ struct NodeView: Decodable, Sendable, Identifiable, Hashable {
     let security: String?
     /// Only locally opted-in Continuity nodes set this flag.
     var fullTunnel: Bool?
+    /// Earlier of the device and gateway certificate deadlines.
+    var continuityExpiresAt: Date?
 
     var id: String { name }
 
@@ -95,6 +101,17 @@ struct Subscription: Decodable, Sendable, Identifiable, Hashable {
 }
 
 extension NodeView {
+    func pairingWarning(now: Date) -> (label: String, help: String)? {
+        guard `protocol` == "continuity", source == "config", let end = continuityExpiresAt else { return nil }
+        let left = end.timeIntervalSince(now)
+        guard left <= 7 * 86400 else { return nil }
+        let days = left < 86400 ? "<1d" : "\(Int(left / 86400))d"
+        let label = left <= 0 ? "Expired" : "Expires in \(days)"
+        let date = end.formatted(.iso8601.year().month().day().time(includingFractionalSeconds: false).dateTimeSeparator(.space))
+        let verb = left <= 0 ? "expired" : "expires"
+        return (label, "Pairing \(verb) at \(date) UTC. Renew the certificates on the Mac and gateway.")
+    }
+
     /// The subscription this node came from, nil for nodes added by link.
     var subscription: String? {
         guard source.hasPrefix("subscription:") else { return nil }

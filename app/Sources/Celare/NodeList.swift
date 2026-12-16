@@ -83,6 +83,7 @@ struct NodeRow: View {
     let model: AppModel
 
     var body: some View {
+        let warning = node.pairingWarning(now: .now)
         Button { Task { await model.choose(node.name) } } label: {
             HStack(spacing: 8) {
                 leading.frame(width: 12, height: 12)
@@ -93,7 +94,11 @@ struct NodeRow: View {
                     Text("Full tunnel").font(.system(size: 10.5, weight: .medium)).foregroundStyle(Palette.muted).fixedSize()
                 }
                 Spacer(minLength: 6)
-                trailing
+                if let warning, !testing, model.downloading != node.name {
+                    Text(warning.label).font(.system(size: 11, weight: .medium)).foregroundStyle(.orange).fixedSize()
+                } else {
+                    trailing
+                }
             }
             // Fixed, so swapping what's on the right never moves a row.
             .frame(maxWidth: .infinity, minHeight: 16, maxHeight: 16, alignment: .leading)
@@ -101,7 +106,7 @@ struct NodeRow: View {
         .buttonStyle(HoverRaiseStyle(radius: 9, horizontal: 8, vertical: 7, selected: chosen))
         .accessibilityAddTraits(chosen ? .isSelected : [])
         .accessibilityHint(node.fullTunnel == true ? NodeView.fullTunnelHelp : "Select this VPN")
-        .help(tooltip)
+        .help(tooltip(pairing: warning?.help))
         .contextMenu {
             Button(chosen && connected ? "Reconnect" : "Connect") { Task { await model.connect(node.name) } }
             Button("Measure") { Task { await model.testNodes([node.name]) } }
@@ -153,8 +158,14 @@ struct NodeRow: View {
         }
     }
 
-    private var tooltip: String {
+    private func tooltip(pairing: String?) -> String {
         var lines = [node.name, node.summary, "\(node.address):\(node.port)"]
+        if let pairing {
+            lines.append(pairing)
+            if result?.ok == true, let latency = result?.latencyMs {
+                lines.append("Last test · \(latency) ms")
+            }
+        }
         if node.fullTunnel == true {
             lines.append(NodeView.fullTunnelHelp)
             lines.append("Other nodes keep their saved settings.")

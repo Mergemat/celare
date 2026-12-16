@@ -60,12 +60,13 @@ type dnsConfig struct {
 	Tag     string `json:"tag"`
 }
 
-// dnsServer resolves one rule's domains. SkipFallback keeps it from
-// answering for any other domain, which would leak those lookups to it.
+// SkipFallback keeps unrelated names off this resolver. FinalQuery keeps
+// a matched name off later resolvers even on errors or an empty answer.
 type dnsServer struct {
 	Address      string   `json:"address"`
 	Domains      []string `json:"domains"`
 	SkipFallback bool     `json:"skipFallback"`
+	FinalQuery   bool     `json:"finalQuery"`
 	// Tag is the inbound its queries are routed from.
 	Tag string `json:"tag"`
 }
@@ -188,6 +189,15 @@ func Config(p Plan) ([]byte, error) {
 	if p.Node.Protocol == node.LocalSOCKS || p.Node.Protocol == node.Continuity {
 		sniff.RouteOnly = true
 	}
+	if p.Node.Protocol == node.Continuity {
+		// The TUN supplies a literal address. RouteOnly lets Xray match
+		// that address AND the sniffed name in one ordered pass without
+		// replacing the destination. Suppressing the name for an IP rule
+		// would skip earlier domain blocks. Never retry with another IP
+		// obtained by resolving a name supplied by the application.
+		sniff.IPsExcluded = nil
+		cfg.Routing.DomainStrategy = "AsIs"
+	}
 	var dnsRules []routingRule
 	var servers []any
 	for i, r := range p.Rules {
@@ -203,7 +213,7 @@ func Config(p Plan) ([]byte, error) {
 		// precedes the user's, which would otherwise route its queries
 		// by the server's address.
 		dnsTag := "rule-" + strconv.Itoa(i+1) + "-dns"
-		servers = append(servers, dnsServer{Address: r.DNS, Domains: r.Domains, SkipFallback: true, Tag: dnsTag})
+		servers = append(servers, dnsServer{Address: r.DNS, Domains: r.Domains, SkipFallback: true, FinalQuery: true, Tag: dnsTag})
 		dnsRules = append(dnsRules, routingRule{RuleTag: dnsTag, InboundTag: []string{dnsTag}, OutboundTag: tag})
 	}
 	for _, s := range p.DNS {

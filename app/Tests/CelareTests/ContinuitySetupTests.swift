@@ -23,7 +23,7 @@ struct ContinuitySetupTests {
             try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: file.path)
         }
 
-        func helper(_ body: String, version: String = "0.2.0", file: String = "continuity") throws {
+        func helper(_ body: String, version: String = "0.2.2", file: String = "continuity") throws {
             try script(file, """
                 if [ "$1" = "--version" ]; then
                     echo 'continuity \(version) (abc123)'
@@ -113,7 +113,7 @@ struct ContinuitySetupTests {
         let runner = ContinuitySetup(cli: CLI(binary: first.directory.appendingPathComponent("celare")),
                                      directories: [first.directory, second.directory])
         try first.script("brew", "echo wrong > invoked\nexit 1")
-        try second.helper("exit 1", version: "0.1.0")
+        try second.helper("exit 1", version: "0.2.1")
         try second.script("brew", "echo \"$1\" > operation\n/bin/mv replacement continuity")
         try second.helper("echo '[ready]'", file: "replacement")
         try await runner.run(target: "test", name: "Home", port: 8443, allPorts: false, fullTunnel: false) { _ in }
@@ -122,8 +122,8 @@ struct ContinuitySetupTests {
     }
 
     @Test func installAndUpgradeAreVersionChecked() async throws {
-        for good in ["0.2.0", "v0.2.1", "0.10.0", "1.0.0"] { #expect(ContinuitySetup.supported(good)) }
-        for bad in ["0.1.0", "0.1.1", "0.1.9", "0.2.0-rc1", "dev", "0.2", "0.2.01", "0.2.0 junk"] { #expect(!ContinuitySetup.supported(bad)) }
+        for good in ["0.2.2", "v0.2.3", "0.10.0", "1.0.0"] { #expect(ContinuitySetup.supported(good)) }
+        for bad in ["0.1.0", "0.1.1", "0.1.9", "0.2.0", "v0.2.1", "0.2.2-rc1", "dev", "0.2", "0.2.01", "0.2.0 junk"] { #expect(!ContinuitySetup.supported(bad)) }
         for old in [false, true] {
             let f = try Fixture()
             defer { f.clean() }
@@ -155,7 +155,7 @@ struct ContinuitySetupTests {
     @Test func errorsStayPrivateAndSuccessNeedsAnAcknowledgement() async throws {
         let f = try Fixture()
         defer { f.clean() }
-        for code in ["ssh_failed", "routing_required", "probe_failed", "admin_required", "profile_taken",
+        for code in ["ssh_failed", "routing_required", "routing_mismatch", "probe_failed", "admin_required", "profile_taken",
                      "service_outdated", "config_invalid", "gateway_failed", "setup_failed", "private_key"] {
             try f.helper("echo 'SECRET'\necho '[error:\(code)]'\nexit 1")
             do {

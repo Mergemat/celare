@@ -38,7 +38,7 @@ struct ContinuitySetup: Sendable {
     static func supported(_ version: String) -> Bool {
         guard let match = version.wholeMatch(of: /v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)/),
               let major = Int(match.1), let minor = Int(match.2), let patch = Int(match.3) else { return false }
-        return (major, minor, patch) >= (0, 2, 0)
+        return (major, minor, patch) >= (0, 2, 2)
     }
 
     var needsHomebrewInstall: Bool { !executables("continuity").contains { !Self.outdated($0) } }
@@ -124,7 +124,7 @@ struct ContinuitySetup: Sendable {
         let result = try await execute(brew, [owner == nil ? "install" : "upgrade", "mergemat/tap/continuity"], timeout: 600)
         guard result.success, let installed = try await verifiedHelper() else {
             throw CLI.Failure(code: "install_failed", message: "Homebrew couldn’t prepare Continuity.",
-                              hint: "Check that Homebrew can install mergemat/tap/continuity 0.2.0 or later.")
+                              hint: "Check that Homebrew can install mergemat/tap/continuity 0.2.2 or later.")
         }
         return installed
     }
@@ -142,7 +142,7 @@ struct ContinuitySetup: Sendable {
         }
     }
 
-    private static func failure(_ code: String) -> CLI.Failure {
+    static func failure(_ code: String) -> CLI.Failure {
         let message: String
         let hint: String
         switch code {
@@ -151,7 +151,10 @@ struct ContinuitySetup: Sendable {
             hint = "Open Terminal to review the host key or sign in interactively."
         case "routing_required":
             message = "Check your DNS settings."
-            hint = "Use one public IP with DNS over HTTPS for global and proxy DNS. Separate routing turns off your blocks."
+            hint = "Use one public IP with DNS over HTTPS for global and proxy DNS. Full tunnel skips your blocks."
+        case "routing_mismatch":
+            message = "This profile uses a different routing mode."
+            hint = "Match the saved mode under Advanced. Full tunnel skips your blocks."
         case "probe_failed":
             message = "The profile was saved, but the connection test failed."
             hint = "Check the gateway port in the VPS firewall, then test the profile in Celare."

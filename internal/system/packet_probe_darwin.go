@@ -52,6 +52,9 @@ func OpenPacketProbe(spec daemon.Spec, iface, dir string) (*PacketProbe, error) 
 	if err != nil {
 		return nil, err
 	}
+	if err := checkContinuityIdentity(dir, plan.Node, uint32(os.Geteuid()), time.Now()); err != nil {
+		return nil, err
+	}
 	return openPacketProbe(plan, dir, corePath, nil)
 }
 func openPacketProbe(plan PacketPlan, dir, binary string, diagnostics io.Writer) (*PacketProbe, error) {

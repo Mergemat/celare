@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -68,8 +69,7 @@ func (s *Server) Resume(ctx context.Context) error {
 	if apiErr != nil {
 		return apiErr
 	}
-	_, err = s.Daemon.Apply(ctx, daemon.Request{Action: daemon.Connect, Spec: spec})
-	return err
+	return s.Daemon.Resume(ctx, spec)
 }
 
 func (s *Server) save(spec *daemon.Spec) {
@@ -79,9 +79,43 @@ func (s *Server) save(spec *daemon.Spec) {
 	}
 	st := savedState{Connected: spec != nil, Node: s.lastNode}
 	s.mu.Unlock()
-	b, _ := json.Marshal(st)
-	os.MkdirAll(filepath.Dir(s.StatePath), 0o755)
-	os.WriteFile(s.StatePath, b, 0o600)
+	if err := writeState(s.StatePath, st); err != nil {
+		// Filesystem errors can contain private paths. The live change
+		// has already settled and must not be reported as rolled back.
+		log.Print("could not save tunnel state. A restart may restore the previous connection")
+	}
+}
+
+// Use the same directory so rename replaces the state file atomically,
+// including when the destination is a symlink. Never truncate the old copy.
+func writeState(path string, st savedState) (err error) {
+	if path == "" {
+		return os.ErrInvalid
+	}
+	b, err := json.Marshal(st)
+	if err != nil {
+		return err
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, ".state-*.tmp") // owner access only
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, os.Remove(f.Name()))
+		}
+	}()
+	if _, err = f.Write(b); err == nil {
+		err = f.Sync()
+	}
+	if err = errors.Join(err, f.Close()); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), path)
 }
 
 // Listen serves on path, a socket only uid may open. The returned func

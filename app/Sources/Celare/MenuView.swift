@@ -73,7 +73,8 @@ struct MenuView: View {
             guard live, let window = fitter.window, note.object as? NSWindow === window else { return }
             Task {
                 // Setup can add a profile while Celare is running.
-                await model.refreshNodes()
+                guard await model.refreshNodes() else { return }
+                await model.refreshTunnel()
                 await model.measureIfStale()
             }
         }
@@ -88,12 +89,13 @@ struct MenuView: View {
         if model.connecting != nil { return "Connecting…" }
         if model.waitingForNode { return "Waiting for a reply…" }
         if let busy = model.busy, ["Disconnecting…", "Keeping…", "Reverting…"].contains(busy) { return busy }
+        if model.tunnel?.isRecovering == true { return "Reconnecting…" }
         if model.tunnel?.pending != nil { return "Waiting for you" }
         return isUp ? "Connected" : "Not connected"
     }
 
     private var stateColor: Color {
-        if model.connecting != nil || model.tunnel?.pending != nil { return .orange }
+        if model.connecting != nil || model.tunnel?.pending != nil || model.tunnel?.isRecovering == true { return .orange }
         return isUp ? Palette.blueDot : Color.secondary.opacity(0.5)
     }
 
@@ -121,9 +123,9 @@ struct MenuView: View {
                     HStack(alignment: .firstTextBaseline) {
                         title(node?.shortName ?? name).lineLimit(1).help(name)
                         Spacer(minLength: 5)
-                        if node?.fullTunnel == true {
+                        if model.skipsRules(for: name) {
                             routingInfo
-                        } else if let test = model.latency[name], test.ok, let ms = test.latencyMs {
+                        } else if model.tunnel?.isRecovering != true, let test = model.latency[name], test.ok, let ms = test.latencyMs {
                             Text("\(ms) ms").font(.mono).foregroundStyle(Palette.muted).fixedSize()
                                 .accessibilityLabel("\(ms) milliseconds")
                         }
@@ -138,6 +140,9 @@ struct MenuView: View {
                     title("First node using global rules")
                 } else {
                     title("First available node")
+                }
+                if model.tunnel?.isRecovering == true {
+                    caption("Traffic may go outside the VPN.")
                 }
             }
         }
@@ -173,6 +178,7 @@ struct MenuView: View {
     private var shownNode: String? {
         if let name = model.connecting { return name }
         if isUp, let name = model.tunnel?.node { return name }
+        if let tunnel = model.tunnel, tunnel.isRecovering { return tunnel.pending?.to?.node ?? tunnel.lastNode }
         return model.connectTarget
     }
 
@@ -241,6 +247,9 @@ struct MenuView: View {
                 Button {} label: { Spinner(size: .small).tint(Palette.paper).frame(width: 68) }
                     .allowsHitTesting(false)
                     .accessibilityLabel("Connecting")
+            } else if model.tunnel?.isRecovering == true {
+                Button { Task { await model.disconnect() } } label: { Label("Stop reconnecting", systemImage: "xmark") }
+                    .disabled(model.busy != nil)
             } else if isUp {
                 Button { Task { await model.disconnect() } } label: { Label("Disconnect", systemImage: "power") }
                     .disabled(model.busy != nil)
