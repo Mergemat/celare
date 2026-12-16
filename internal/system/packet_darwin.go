@@ -37,10 +37,12 @@ type PacketEngine interface {
 }
 
 type PacketPlan struct {
-	interfaceIndex      int
-	Node                node.Node
-	Interface, Tun, DNS string
-	routing             []byte
+	interfaceIndex        int
+	Node                  node.Node
+	Interface, Tun, DNS   string
+	routing               []byte
+	hasDirect, moveDirect bool
+	recheck               func() error
 }
 
 // Keep this in sync with Continuity's relay.ValidResolverIP. Go considers
@@ -94,6 +96,7 @@ func packetPlan(s daemon.Spec, n node.Node, sess *session) (PacketPlan, error) {
 		return PacketPlan{}, err
 	}
 	plan := PacketPlan{Node: n, Interface: sess.Interface, interfaceIndex: sess.uplink.Index, Tun: sess.Tun, DNS: ip}
+	plan.hasDirect, plan.moveDirect = directPolicy(s)
 	if s.Default == config.Proxy && len(s.Rules) == 0 {
 		return plan, nil
 	}
@@ -135,7 +138,7 @@ func packetDNS(server string) (string, error) {
 // credentials or environment from launchd. Only it opens the user's keys.
 func PacketLauncher(configDir string, owner int, stats *packetstats.History, router StartRouter) func(PacketPlan) (PacketEngine, error) {
 	return func(plan PacketPlan) (PacketEngine, error) {
-		if err := checkServiceIdentity(configDir, plan.Node, owner); err != nil {
+		if err := plan.guardPair(configDir, owner); err != nil {
 			return nil, err
 		}
 		cred, err := packetCredential(owner)
@@ -151,6 +154,27 @@ func PacketLauncher(configDir string, owner int, stats *packetstats.History, rou
 		}
 		return startPacket(plan, dev, corePath, configDir, cred, stats.Writer())
 	}
+}
+
+// Retain only the original public certificate digests. A rebind must
+// not pick up a different pairing or bypass owner and mode checks.
+func (p *PacketPlan) guardPair(configDir string, owner int) error {
+	n := p.Node
+	original, err := servicePair(configDir, n, owner)
+	if err != nil {
+		return err
+	}
+	p.recheck = func() error {
+		now, err := servicePair(configDir, n, owner)
+		if err != nil {
+			return err
+		}
+		if original != now {
+			return errors.New("Continuity pairing changed during connection. Try again")
+		}
+		return nil
+	}
+	return nil
 }
 
 func packetCredential(owner int) (*syscall.Credential, error) {
@@ -222,11 +246,15 @@ func openPacketDevice(name string) (*os.File, error) {
 }
 
 type packetProcess struct {
-	cmd   *exec.Cmd
-	in    io.WriteCloser
-	ready chan struct{}
-	done  chan struct{}
-	once  sync.Once
+	cmd     *exec.Cmd
+	in      io.WriteCloser
+	ready   chan string
+	version string
+	fault   error
+	recheck func() error
+	invalid chan struct{}
+	done    chan struct{}
+	once    sync.Once
 }
 
 func (p PacketPlan) coreConfig(configDir string) map[string]any {
@@ -281,7 +309,7 @@ func startPacketContext(ctx context.Context, p PacketPlan, dev *os.File, binary,
 	cmd := exec.Command(binary, mode)
 	cmd.Dir = "/"
 	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: cred}
-	cmd.Env = []string{"PATH=/usr/bin:/bin"}
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "CONTINUITY_MANAGED_REBIND=1"}
 	cmd.ExtraFiles = []*os.File{dev}
 	// Discard stderr for isolated probes. Never forward arbitrary child
 	// output to the daemon log or wait forever on inherited stderr.
@@ -301,25 +329,29 @@ func startPacketContext(ctx context.Context, p PacketPlan, dev *os.File, binary,
 		out.Close()
 		return nil, err
 	}
-	proc := &packetProcess{cmd: cmd, in: in, done: make(chan struct{}), ready: make(chan struct{}, 1)}
+	proc := &packetProcess{cmd: cmd, in: in, done: make(chan struct{}), ready: make(chan string, 1), invalid: make(chan struct{}), recheck: p.recheck}
 	go func() {
 		scan := bufio.NewScanner(out)
+	read:
 		for scan.Scan() {
-			if scan.Text() != "continuity-ready-v1" {
-				break
-			}
 			select {
-			case proc.ready <- struct{}{}:
+			case proc.ready <- scan.Text():
 			default:
-				proc.cmd.Process.Kill()
+				break read
 			}
 		}
+		// A failed control channel does not imply the packet engine stopped.
+		// Keep its lifetime tied to stdin until the owner explicitly closes.
+		close(proc.invalid)
 		out.Close()
 		cmd.Wait()
 		close(proc.done)
 	}()
 	if err = json.NewEncoder(in).Encode(cfg); err == nil {
-		err = proc.wait(ctx)
+		proc.version, err = proc.wait(ctx, 8*time.Second)
+		if err == nil && proc.version != "continuity-ready-v1" && proc.version != "continuity-ready-v2" {
+			err = errors.New("invalid continuity-core readiness response")
+		}
 	}
 	if err != nil {
 		if ctx.Err() != nil {
@@ -330,23 +362,81 @@ func startPacketContext(ctx context.Context, p PacketPlan, dev *os.File, binary,
 	}
 	return proc, nil
 }
-func (p *packetProcess) wait(ctx context.Context) error {
+func (p *packetProcess) wait(ctx context.Context, timeout time.Duration) (string, error) {
 	select {
 	case <-ctx.Done():
-		return ctx.Err()
+		return "", ctx.Err()
+	case <-p.invalid:
+		return "", errors.New("continuity-core control channel closed")
 	case <-p.done:
-		return errors.New("continuity-core exited before gateway confirmation")
-	case <-time.After(8 * time.Second):
-		return errors.New("continuity gateway check timed out")
-	case <-p.ready:
-		return nil
+		return "", errors.New("continuity-core exited before gateway confirmation")
+	case <-time.After(timeout):
+		return "", errors.New("continuity gateway check timed out")
+	case line := <-p.ready:
+		return line, nil
 	}
 }
-func (p *packetProcess) Check() error {
-	if _, err := io.WriteString(p.in, "check\n"); err != nil {
+
+// Only the daemon's serialized operation may issue a command. Never
+// attribute a late response after a timeout to a subsequent command.
+func (p *packetProcess) command(command, expected string, timeout time.Duration) error {
+	if p.fault != nil {
+		return p.fault
+	}
+	if _, err := io.WriteString(p.in, command+"\n"); err != nil {
+		p.fault = err
 		return err
 	}
-	return p.wait(context.Background())
+	reply, err := p.wait(context.Background(), timeout)
+	if err == nil {
+		switch reply {
+		case expected:
+			return nil
+		case "continuity-rejected-v1":
+			return errRebindRejected
+		default:
+			err = errors.New("unexpected continuity-core control response")
+		}
+	}
+	p.fault = err
+	return err
+}
+
+func (p *packetProcess) Check() error { return p.command("check", p.version, 8*time.Second) }
+
+func (p *packetProcess) CanRebind() bool { return p.version == "continuity-ready-v2" }
+
+func (p *packetProcess) Rebind(iface string, index int, preferred string, verify func() bool) error {
+	if !p.CanRebind() || !validRebindTarget(iface, index, preferred) {
+		return errRebindRejected
+	}
+	if p.recheck != nil && p.recheck() != nil {
+		return errRebindRejected
+	}
+	prepare := fmt.Sprintf("prepare %s %d %s", iface, index, preferred)
+	if err := p.command(prepare, "continuity-prepared-v1", 8*time.Second); err != nil {
+		if !errors.Is(err, errRebindRejected) {
+			return errRebindControl
+		}
+		return err
+	}
+	if (p.recheck != nil && p.recheck() != nil) || !verify() {
+		if err := p.command("abort", "continuity-aborted-v1", time.Second); err != nil {
+			if !errors.Is(err, errRebindRejected) {
+				return errRebindControl
+			}
+			return err
+		}
+		return errRebindRejected
+	}
+	if err := p.command("commit", "continuity-committed-v1", time.Second); err != nil {
+		if errors.Is(err, errRebindRejected) {
+			return err
+		}
+		// The swap might have completed. Keep both scoped defaults until Stop.
+		return errRebindUncertain
+	}
+	return nil
 }
 func (p *packetProcess) Done() <-chan struct{} { return p.done }
 func (p *packetProcess) Close() error {
@@ -360,4 +450,32 @@ func (p *packetProcess) Close() error {
 		}
 	})
 	return nil
+}
+
+// Local/system, synthetic and nonliteral resolver modes may bypass the
+// normal dispatcher. Preserve their original static configuration.
+func directPolicy(s daemon.Spec) (direct, movable bool) {
+	direct = s.Default == config.Direct
+	for _, r := range s.Rules {
+		if r.Action != config.Direct {
+			continue
+		}
+		direct = true
+		if r.DNS == "" {
+			continue
+		}
+		host := r.DNS
+		if strings.Contains(host, "://") {
+			u, err := url.Parse(host)
+			if err != nil || u.User != nil || u.Fragment != "" || (u.Scheme != "tcp" && u.Scheme != "udp" && u.Scheme != "https") {
+				return true, false
+			}
+			host = u.Hostname()
+		}
+		a, err := netip.ParseAddr(host)
+		if err != nil || a.Is4In6() || a.Zone() != "" || a.IsUnspecified() || a.IsMulticast() {
+			return true, false
+		}
+	}
+	return direct, direct
 }

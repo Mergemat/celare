@@ -149,7 +149,7 @@ func TestContinuitySharedRoutingStartFailure(t *testing.T) {
 	}
 	p := PacketPlan{Node: n, Tun: "utun20", Interface: "en0", routing: []byte("fixture")}
 	want := errors.New("policy unavailable")
-	_, err := startRoutedPacket(p, script, dir, nil, nil, func(cfg []byte, fd *os.File) (Engine, error) {
+	_, err := startRoutedPacket(p, script, dir, nil, nil, func(cfg []byte, fd *os.File, _ int) (Engine, error) {
 		if !bytes.Equal(cfg, p.routing) || fd == nil {
 			t.Fatal("missing config or bridge")
 		}

@@ -46,7 +46,7 @@ func (s *Server) activeProbe(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256)).Decode(&check); err == nil &&
 		len(check.Salt) == 32 && len(check.Sum) == sha256.Size && s.System != nil {
 		if spec := s.Daemon.ProbeCandidate(); spec != nil && hmac.Equal(check.Sum, probeSum(check.Salt, spec)) {
-			if info := s.System(); info != nil && info.Interface != "" && info.CaptureWarning == "" && s.Daemon.Current() == spec {
+			if info := s.System(); info != nil && info.Interface != "" && info.CaptureWarning == "" && info.UplinkWarning == "" && s.Daemon.Current() == spec {
 				tun = info.Tun
 			}
 		}

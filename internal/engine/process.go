@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -25,10 +26,13 @@ type Command struct {
 }
 
 const (
-	waitingLine = "celare-engine: waiting"
-	readyLine   = "celare-engine: ready"
-	errorLine   = "celare-engine: error: "
-	startLimit  = 15 * time.Second
+	directPrefix   = "celare-direct-v1 "
+	directAccepted = directPrefix + "ok"
+	directRejected = directPrefix + "no"
+	waitingLine    = "celare-engine: waiting"
+	readyLine      = "celare-engine: ready"
+	errorLine      = "celare-engine: error: "
+	startLimit     = 15 * time.Second
 )
 
 type Process struct {
@@ -37,6 +41,8 @@ type Process struct {
 	done   chan struct{}
 	status chan error
 	once   sync.Once
+	direct chan bool
+	broken bool
 }
 
 func prepare(c Command) (*Process, error) {
@@ -45,13 +51,19 @@ func prepare(c Command) (*Process, error) {
 
 // StartRouted starts a single-use routing child. It never enters the pool.
 // Its private data path is independent of the stdin configuration/lifetime pipe.
-func StartRouted(c Command, cfg []byte, control *os.File) (*Process, error) {
+func StartRouted(c Command, cfg []byte, control *os.File, directIndex int) (*Process, error) {
 	if control == nil {
 		return nil, errors.New("missing Continuity control socket")
 	}
 	p, err := prepareWithFiles(c, []*os.File{control})
 	if err != nil {
 		return nil, err
+	}
+	if directIndex > 0 {
+		if _, err := fmt.Fprintf(p.stdin, "%s%d\n", directPrefix, directIndex); err != nil {
+			p.Close()
+			return nil, err
+		}
 	}
 	return p.start(cfg)
 }
@@ -74,12 +86,17 @@ func prepareWithFiles(c Command, files []*os.File) (*Process, error) {
 		stdout.Close()
 		return nil, fmt.Errorf("start the engine process: %w", err)
 	}
-	p := &Process{cmd: cmd, stdin: stdin, done: make(chan struct{}), status: make(chan error, 2)}
+	p := &Process{cmd: cmd, stdin: stdin, done: make(chan struct{}), status: make(chan error, 2), direct: make(chan bool, 1)}
 	go func() {
 		defer close(p.status)
 		scan := bufio.NewScanner(stdout)
 		for scan.Scan() {
 			switch line := scan.Text(); {
+			case line == directAccepted, line == directRejected:
+				select {
+				case p.direct <- line == directAccepted:
+				default:
+				}
 			case line == waitingLine, line == readyLine:
 				p.status <- nil
 			case strings.HasPrefix(line, errorLine):
@@ -129,6 +146,23 @@ func (p *Process) start(configJSON []byte) (*Process, error) {
 	return p, nil
 }
 
+// Only the service operation lock may drive a live router. A missing
+// acknowledgement poisons the channel so a late reply cannot be reused.
+func (p *Process) DirectCommand(command string) (bool, error) {
+	if !p.broken {
+		if _, err := io.WriteString(p.stdin, command+"\n"); err == nil {
+			select {
+			case ok := <-p.direct:
+				return ok, nil
+			case <-p.done:
+			case <-time.After(time.Second):
+			}
+		}
+		p.broken = true
+	}
+	return false, errors.New("routing child did not acknowledge uplink change")
+}
+
 func (p *Process) PID() int { return p.cmd.Process.Pid }
 
 // Done is closed once the process has exited, closed or not.
@@ -151,6 +185,11 @@ func ServeChild(stdin io.Reader, stdout io.Writer) error {
 	return serveChild(stdin, stdout, nil)
 }
 
+type directControl interface {
+	install(int) error
+	serve(*bufio.Reader, io.Writer)
+}
+
 func serveChild(stdin io.Reader, stdout io.Writer, flows flowDialer) error {
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGTERM, syscall.SIGINT)
@@ -161,6 +200,22 @@ func serveChild(stdin io.Reader, stdout io.Writer, flows flowDialer) error {
 	if err != nil {
 		return err
 	}
+	var direct directControl
+	if flows != nil && bytes.HasPrefix(cfg, []byte(directPrefix)) {
+		index, e := strconv.Atoi(strings.TrimSpace(string(cfg[len(directPrefix):])))
+		var ok bool
+		direct, ok = flows.(directControl)
+		if e != nil || index <= 0 || !ok {
+			return errors.New("invalid initial direct binding")
+		}
+		if err = direct.install(index); err != nil {
+			return err
+		}
+		cfg, err = reader.ReadBytes('\n')
+		if err != nil {
+			return err
+		}
+	}
 	e, err := start(cfg, flows)
 	if err != nil {
 		fmt.Fprintln(stdout, errorLine+err.Error())
@@ -168,7 +223,14 @@ func serveChild(stdin io.Reader, stdout io.Writer, flows flowDialer) error {
 	}
 	fmt.Fprintln(stdout, readyLine)
 	parentGone := make(chan struct{})
-	go func() { io.Copy(io.Discard, reader); close(parentGone) }()
+	go func() {
+		defer close(parentGone)
+		if direct != nil {
+			direct.serve(reader, stdout)
+		} else {
+			io.Copy(io.Discard, reader)
+		}
+	}()
 	select {
 	case <-stop:
 	case <-parentGone:

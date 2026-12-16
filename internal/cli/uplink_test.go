@@ -154,7 +154,7 @@ func TestWatchContinuityAcrossAddressFamilies(t *testing.T) {
 					assertWarnings(t, d)
 					poll(2, b)
 					poll(2, b)
-					if _, _, w := tunnel.RuntimeInfo(); w != "" || d.Current() != saved {
+					if _, _, w, _ := tunnel.RuntimeInfo(); w != "" || d.Current() != saved {
 						t.Fatal("handoff did not reattach")
 					}
 					if scenario == "restored" {

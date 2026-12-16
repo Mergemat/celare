@@ -86,10 +86,27 @@ func captureWarning(t api.Tunnel) string {
 	return ""
 }
 
+func uplinkWarning(t api.Tunnel) string {
+	if t.State != "up" || t.Recovering || t.System == nil {
+		return ""
+	}
+	switch system.UplinkWarning(t.System.UplinkWarning) {
+	case system.UplinkUncertain:
+		return "Network change unconfirmed · Disconnect and reconnect this profile."
+	case system.UplinkRejected:
+		return "Network change failed · Check your network. Celare will retry."
+	case system.UplinkUnavailable:
+		return "Waiting for a network route · Check your connection."
+	}
+	return ""
+}
+
 func printTunnel(w io.Writer, t api.Tunnel) {
 	since := t.Since.Local().Format("15:04")
 	if warning := captureWarning(t); warning != "" {
 		fmt.Fprintf(w, "warning · %s · %s · traffic may bypass the VPN\n", t.Node, warning)
+	} else if warning := uplinkWarning(t); warning != "" {
+		fmt.Fprintf(w, "warning · %s · %s\n", t.Node, warning)
 	} else if t.State == "up" {
 		line := fmt.Sprintf("up · %s · since %s", t.Node, since)
 		if t.FullTunnel {

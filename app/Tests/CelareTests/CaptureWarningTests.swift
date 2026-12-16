@@ -51,6 +51,63 @@ struct CaptureWarningTests {
         #expect(model.error == nil)
     }
 
+    @Test func handoffWarningsKeepDisconnectAndPreferCaptureProblems() throws {
+        func read(_ issue: String, capture: String = "", recovering: Bool = false) throws -> Tunnel {
+            let json = """
+            {"node":"private","state":"up","since":0,"recovering":\(recovering),
+             "system":{"interface":"en7","captureWarning":"\(capture)","uplinkWarning":\(issue)}}
+            """
+            return try JSONDecoder().decode(Tunnel.self, from: Data(json.utf8))
+        }
+        for (issue, label) in [
+            ("uplink_uncertain", "Reconnect needed"), ("uplink_rejected", "Network change failed"),
+            ("uplink_unavailable", "Waiting for network")
+        ] {
+            let code = "\"\(issue)\""
+            let t = try read(code)
+            #expect(t.hasSession && !t.isUp && !t.isRecovering)
+            #expect(t.warning == label && t.captureWarning == nil)
+            let hint = try #require(t.uplinkWarning?.hint)
+            #expect(!hint.contains("en7") && !hint.contains("private"))
+            if issue == "uplink_uncertain" {
+                #expect(hint.contains("Disconnect and reconnect this profile"))
+            }
+            let capture = try read(code, capture: "dns_changed")
+            #expect(capture.warning == "VPN DNS changed" && capture.uplinkWarning == nil)
+            let recovering = try read(code, recovering: true)
+            #expect(recovering.warning == nil && !recovering.isUp)
+        }
+        for code in ["null", "{}", "45", "\"future-state\""] {
+            let tunnel = try read(code)
+            #expect(tunnel.warning == nil && tunnel.isUp)
+        }
+    }
+
+    @Test func noAutomaticProbeForAmbiguousMove() async throws {
+        let f = try ContinuitySetupTests.Fixture()
+        defer { f.clean() }
+        try f.script("celare", """
+            echo "$1" >> calls
+            case "$1" in
+                disconnect) echo '{"ok":true,"data":{}}' ;;
+                status) echo '{"ok":true,"data":{"state":"down","since":"2026-10-21T00:00:00Z"}}' ;;
+                *) exit 1 ;;
+            esac
+            """)
+        let model = AppModel(cli: CLI(binary: f.directory.appendingPathComponent("celare")))
+        model.nodesLoaded = true
+        model.nodes = [NodeView(name: "home", source: "config", protocol: "continuity",
+                                address: "192.0.2.10", port: 8443, transport: nil, security: nil)]
+        let json = #"{"node":"home","state":"up","since":0,"system":{"uplinkWarning":"uplink_uncertain"}}"#
+        model.tunnel = try JSONDecoder().decode(Tunnel.self, from: Data(json.utf8))
+        #expect(model.phase == .ready && model.tunnel?.hasSession == true)
+        await model.measureIfStale()
+        #expect(f.read("calls") == nil)
+        await model.disconnect()
+        #expect(f.read("calls") == "disconnect\nstatus\n")
+        #expect(model.tunnel?.state == "down" && model.tunnel?.warning == nil)
+    }
+
     @Test func lastProfileRemovalNeverHidesDisconnectOrRecovery() throws {
         let model = AppModel()
         model.nodesLoaded = true

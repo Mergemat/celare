@@ -483,8 +483,8 @@ func runDaemon(ctx context.Context, configDir string, owner int, socket string) 
 	statsCtx, stopStats := context.WithCancel(ctx)
 	defer stopStats()
 	stats := packetstats.New(statsCtx)
-	startRouter := func(cfg []byte, control *os.File) (system.Engine, error) {
-		return engine.StartRouted(engine.Command{Argv: []string{self, "service", "xray", "--continuity-flows"}}, cfg, control)
+	startRouter := func(cfg []byte, control *os.File, directIndex int) (system.Engine, error) {
+		return engine.StartRouted(engine.Command{Argv: []string{self, "service", "xray", "--continuity-flows"}}, cfg, control, directIndex)
 	}
 	tunnel := &system.Tunnel{
 		StartPacket: system.PacketLauncher(configDir, owner, stats, startRouter),
@@ -499,6 +499,7 @@ func runDaemon(ctx context.Context, configDir string, owner int, socket string) 
 		CanReach:       system.DialBound,
 		RestorePath:    filepath.Join(supportDir, "restore.json"),
 		Routes:         system.DefaultRoutes,
+		UplinkSource:   system.UplinkSource,
 		InspectCapture: system.InspectCapture,
 		Interfaces:     system.InterfaceNames,
 		Logf:           log.Printf,
@@ -523,8 +524,8 @@ func runDaemon(ctx context.Context, configDir string, owner int, socket string) 
 		ConfigDir: configDir,
 		StatePath: filepath.Join(supportDir, "state.json"),
 		System: func() *api.SystemInfo {
-			iface, tun, warning := tunnel.RuntimeInfo()
-			return &api.SystemInfo{Interface: iface, Tun: tun, CaptureWarning: string(warning), RecentWarnings: d.RecentWarnings(), Continuity: stats.Snapshot()}
+			iface, tun, warning, uplink := tunnel.RuntimeInfo()
+			return &api.SystemInfo{Interface: iface, Tun: tun, CaptureWarning: string(warning), UplinkWarning: string(uplink), RecentWarnings: d.RecentWarnings(), Continuity: stats.Snapshot()}
 		},
 	}
 	if err := srv.Resume(ctx); err != nil {

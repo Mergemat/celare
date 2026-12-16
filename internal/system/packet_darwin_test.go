@@ -149,7 +149,7 @@ func TestManagedPacketDriver(t *testing.T) {
 			cancel()
 			t.Fatal(err)
 		}
-		prepared, err := prepareRoutedPacket(ctx, plan, os.Getenv("CELARE_PACKET_BINARY"), dir, nil, nil, func([]byte, *os.File) (Engine, error) { t.Fatal("no TUN before authentication"); return nil, nil })
+		prepared, err := prepareRoutedPacket(ctx, plan, os.Getenv("CELARE_PACKET_BINARY"), dir, nil, nil, func([]byte, *os.File, int) (Engine, error) { t.Fatal("no TUN before authentication"); return nil, nil })
 		cancel()
 		if err != nil {
 			t.Fatal(err)

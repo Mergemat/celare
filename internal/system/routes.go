@@ -2,6 +2,7 @@ package system
 
 import (
 	"net"
+	"net/netip"
 	"strconv"
 
 	"github.com/Mergemat/celare/internal/netconf"
@@ -76,6 +77,46 @@ func DefaultRoutes() ([]netconf.Route, error) {
 		out = append(out, r)
 	}
 	return out, nil
+}
+
+// UplinkSource samples only the named device. A missing or ambiguous
+// address is never by itself grounds to migrate a live transport.
+func UplinkSource(r netconf.Route) netip.Addr {
+	if r.Index <= 0 || !netconf.IsPhysical(r.Interface) {
+		return netip.Addr{}
+	}
+	device, err := net.InterfaceByIndex(r.Index)
+	if err != nil || device.Name != r.Interface || device.Flags&net.FlagUp == 0 {
+		return netip.Addr{}
+	}
+	assigned, err := device.Addrs()
+	if err != nil {
+		return netip.Addr{}
+	}
+	return uniqueSource(assigned, r.IPv6)
+}
+
+func uniqueSource(assigned []net.Addr, ipv6 bool) netip.Addr {
+	var match netip.Addr
+	for _, address := range assigned {
+		network, ok := address.(*net.IPNet)
+		if !ok || network == nil {
+			return netip.Addr{}
+		}
+		ip, ok := netip.AddrFromSlice(network.IP)
+		if !ok {
+			return netip.Addr{}
+		}
+		ip = ip.Unmap()
+		if ip.Is6() != ipv6 || !ip.IsGlobalUnicast() {
+			continue
+		}
+		if match.IsValid() && match != ip {
+			return netip.Addr{}
+		}
+		match = ip
+	}
+	return match
 }
 
 // InterfaceNames lists the network interfaces, as `ifconfig -l` does.

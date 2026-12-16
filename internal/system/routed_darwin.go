@@ -14,7 +14,7 @@ import (
 
 // StartRouter borrows the control descriptor until the routing child starts.
 // Only that child owns the utun; only the core can read the device keys.
-type StartRouter func(config []byte, control *os.File) (Engine, error)
+type StartRouter func(config []byte, control *os.File, directIndex int) (Engine, error)
 
 func startRoutedPacket(plan PacketPlan, binary, configDir string, cred *syscall.Credential, diagnostics io.Writer, start StartRouter) (PacketEngine, error) {
 	p, err := prepareRoutedPacket(context.Background(), plan, binary, configDir, cred, diagnostics, start)
@@ -86,13 +86,20 @@ func (p *preparedRouted) attach(plan PacketPlan) (PacketEngine, error) {
 	if len(plan.routing) == 0 {
 		return nil, errors.New("missing prepared Continuity routing")
 	}
-	router, err := p.router(plan.routing, p.control)
+	index := 0
+	if plan.moveDirect && plan.interfaceIndex > 0 && controllerFor(p.core) != nil {
+		index = plan.interfaceIndex
+	}
+	router, err := p.router(plan.routing, p.control, index)
 	if err != nil {
 		return nil, fmt.Errorf("start Continuity routing: %w", err)
 	}
 	p.control.Close()
 	p.control = nil
 	linked := joinEngines(p.core, router)
+	if index != 0 {
+		linked.direct, _ = router.(directController)
+	}
 	p.core = nil
 	if err := linked.alive(); err != nil {
 		linked.Close()
@@ -104,6 +111,7 @@ func (p *preparedRouted) attach(plan PacketPlan) (PacketEngine, error) {
 type routedPacket struct {
 	core   PacketEngine
 	router Engine
+	direct directController
 	done   chan struct{}
 	close  func() error
 }

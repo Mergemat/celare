@@ -107,8 +107,13 @@ out. With another VPN such as V2Box connected, that is the other VPN's
 tunnel, so traffic goes apps → celare → V2Box → celare's server. When the
 outgoing interface changes (Wi-Fi to Ethernet, a VPN connecting or
 disconnecting), celare normally restarts its tunnel on the new path.
-For a gateway change on the same interface, [Continuity](continuity.md)
-can keep the current tunnel and update its routes in place.
+[Continuity](continuity.md#changing-networks) can instead keep its packet
+device and DNS capture while replacing the connection to the gateway.
+Celare checks for matching network observations on routing notifications
+and polls every five seconds. The supervisor stages scoped routes, asks
+the core to authenticate the original gateway on the selected interface,
+then rechecks the route and commits. A rejected candidate leaves the old
+path active. An uncertain commit requires an explicit reconnect.
 
 ## Daemon API
 

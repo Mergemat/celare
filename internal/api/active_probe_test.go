@@ -82,6 +82,9 @@ func TestActiveProbeTunnel(t *testing.T) {
 	info.CaptureWarning = "routes_missing"
 	check(spec, "")
 	info.CaptureWarning = ""
+	info.UplinkWarning = "uplink_uncertain"
+	check(spec, "")
+	info.UplinkWarning = ""
 	d.Preflight = func(node.Node) error { check(spec, ""); return nil }
 	req.ConfirmWithin = time.Minute
 	if _, err := d.Apply(t.Context(), req); err != nil {

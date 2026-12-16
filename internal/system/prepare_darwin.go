@@ -18,8 +18,7 @@ var errUplinkChanged = errors.New("Continuity network changed during connection.
 func (t *Tunnel) PrepareSwitch(configDir string, owner int, stats *packetstats.History, router StartRouter) func(context.Context, daemon.Spec) (*daemon.Prepared, error) {
 	return func(ctx context.Context, s daemon.Spec) (*daemon.Prepared, error) {
 		return t.prepare(s, func(plan PacketPlan) (*preparedRouted, error) {
-			before, err := servicePair(configDir, plan.Node, owner)
-			if err != nil {
+			if err := plan.guardPair(configDir, owner); err != nil {
 				return nil, err
 			}
 			cred, err := packetCredential(owner)
@@ -30,16 +29,7 @@ func (t *Tunnel) PrepareSwitch(configDir string, owner int, stats *packetstats.H
 			if err != nil {
 				return nil, err
 			}
-			p.recheck = func() error {
-				after, err := servicePair(configDir, plan.Node, owner)
-				if err != nil {
-					return err
-				}
-				if before != after {
-					return errors.New("Continuity pairing changed during connection. Try again")
-				}
-				return nil
-			}
+			p.recheck = plan.recheck
 			return p, nil
 		})
 	}

@@ -16,11 +16,35 @@ struct Change: Decodable, Sendable, Identifiable, Hashable {
     let reason: String?
 }
 
+/// A failed move can leave traffic stalled even when VPN capture is intact.
+enum UplinkWarning: String, Decodable, Sendable {
+    case uncertain = "uplink_uncertain"
+    case rejected = "uplink_rejected"
+    case unavailable = "uplink_unavailable"
+
+    var title: String {
+        switch self {
+        case .uncertain: "Reconnect needed"
+        case .rejected: "Network change failed"
+        case .unavailable: "Waiting for network"
+        }
+    }
+
+    var hint: String {
+        switch self {
+        case .uncertain: "Network change unconfirmed. Disconnect and reconnect this profile."
+        case .rejected: "Check your network. Celare will retry."
+        case .unavailable: "Check your Wi-Fi or network connection."
+        }
+    }
+}
+
 struct SystemInfo: Decodable, Sendable, Hashable {
     let interface: String?
     let tun: String?
     let continuity: ContinuityHistory?
     let captureWarning: String?
+    let uplinkWarning: UplinkWarning?
     let recentWarnings: [LocalWarning]
 
     init(interface: String?, tun: String?, continuity: ContinuityHistory? = nil, captureWarning: String? = nil) {
@@ -28,10 +52,11 @@ struct SystemInfo: Decodable, Sendable, Hashable {
         self.tun = tun
         self.continuity = continuity
         self.captureWarning = captureWarning
+        self.uplinkWarning = nil
         self.recentWarnings = []
     }
 
-    private enum CodingKeys: CodingKey { case interface, tun, continuity, captureWarning, recentWarnings }
+    private enum CodingKeys: CodingKey { case interface, tun, continuity, captureWarning, uplinkWarning, recentWarnings }
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -40,6 +65,7 @@ struct SystemInfo: Decodable, Sendable, Hashable {
         // Optional diagnostics must never prevent the tunnel status from loading.
         continuity = try? values.decode(ContinuityHistory.self, forKey: .continuity)
         captureWarning = try? values.decode(String.self, forKey: .captureWarning)
+        uplinkWarning = try? values.decode(UplinkWarning.self, forKey: .uplinkWarning)
         recentWarnings = (try? values.decode([LocalWarning.Row].self, forKey: .recentWarnings))?
             .suffix(8).compactMap(\.event) ?? []
     }
@@ -62,7 +88,12 @@ struct Tunnel: Decodable, Sendable, Hashable {
         guard hasSession else { return nil }
         return system?.captureWarning.flatMap(LocalWarning.Code.init(rawValue:))?.captureWarning
     }
-    var isUp: Bool { hasSession && captureWarning == nil }
+    var uplinkWarning: UplinkWarning? {
+        guard hasSession, captureWarning == nil else { return nil }
+        return system?.uplinkWarning
+    }
+    var warning: String? { captureWarning ?? uplinkWarning?.title }
+    var isUp: Bool { hasSession && warning == nil }
     var isRecovering: Bool { recovering == true }
 }
 

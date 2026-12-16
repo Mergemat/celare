@@ -220,16 +220,16 @@ func (t *Tunnel) PollCapture() (CaptureWarning, bool) {
 
 // RuntimeInfo returns one snapshot. Neither the last reading nor a warning
 // survives a restart or goes into the on-disk session journal.
-func (t *Tunnel) RuntimeInfo() (iface, tun string, warning CaptureWarning) {
+func (t *Tunnel) RuntimeInfo() (iface, tun string, warning CaptureWarning, uplink UplinkWarning) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if s := t.session; s != nil {
 		select {
 		case <-s.engine.Done():
-			return s.Interface, s.Tun, ""
+			return s.Interface, s.Tun, "", ""
 		default:
-			return s.Interface, s.Tun, s.captureWarning
+			return s.Interface, s.Tun, s.captureWarning, s.uplinkWarning()
 		}
 	}
-	return "", "", ""
+	return "", "", "", ""
 }

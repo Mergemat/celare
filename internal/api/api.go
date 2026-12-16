@@ -50,6 +50,7 @@ type SystemInfo struct {
 	Interface      string                `json:"interface,omitempty"`
 	Tun            string                `json:"tun,omitempty"`
 	CaptureWarning string                `json:"captureWarning,omitempty"`
+	UplinkWarning  string                `json:"uplinkWarning,omitempty"`
 	RecentWarnings []daemon.WarningEvent `json:"recentWarnings,omitempty"`
 	Continuity     *packetstats.Summary  `json:"continuity,omitempty"`
 }

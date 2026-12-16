@@ -116,7 +116,7 @@ func TestCaptureDebounce(t *testing.T) {
 	} {
 		sample = tt.sample
 		tunnel.PollCapture()
-		iface, tun, warning := tunnel.RuntimeInfo()
+		iface, tun, warning, _ := tunnel.RuntimeInfo()
 		if iface != "en0" || tun != "utun7" || warning != tt.want {
 			t.Fatalf("sample %d: got %s, %s, %q, want %q", i, iface, tun, warning, tt.want)
 		}
@@ -126,7 +126,7 @@ func TestCaptureDebounce(t *testing.T) {
 		t.Fatal("diagnostic changed persisted session")
 	}
 	sess.engine.Close()
-	if _, _, w := tunnel.RuntimeInfo(); w != "" {
+	if _, _, w, _ := tunnel.RuntimeInfo(); w != "" {
 		t.Fatal("dead engine still reporting a capture warning")
 	}
 }
@@ -151,7 +151,7 @@ func TestCaptureObsoleteResult(t *testing.T) {
 		tunnel.mu.Unlock()
 		close(release)
 		<-done
-		if _, _, w := tunnel.RuntimeInfo(); w != "" || old.captureWarning != "" || next != nil && next.lastCapture != "" {
+		if _, _, w, _ := tunnel.RuntimeInfo(); w != "" || old.captureWarning != "" || next != nil && next.lastCapture != "" {
 			t.Fatal("stale result survived session change")
 		}
 	}
@@ -166,7 +166,7 @@ func TestCaptureVerificationUsesCurrentReading(t *testing.T) {
 		if (tun.VerifyCapture() == nil) != (sample == "") {
 			t.Fatalf("unexpected verification for %q", warning)
 		}
-		if _, _, w := tun.RuntimeInfo(); w != "" {
+		if _, _, w, _ := tun.RuntimeInfo(); w != "" {
 			t.Fatal("trial changed watch history")
 		}
 	}

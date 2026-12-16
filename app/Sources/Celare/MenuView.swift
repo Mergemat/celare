@@ -90,14 +90,14 @@ struct MenuView: View {
         if model.waitingForNode { return "Waiting for a reply…" }
         if let busy = model.busy, ["Disconnecting…", "Keeping…", "Reverting…"].contains(busy) { return busy }
         if model.tunnel?.isRecovering == true { return "Reconnecting…" }
-        if let warning = model.tunnel?.captureWarning { return warning }
+        if let warning = model.tunnel?.warning { return warning }
         if model.tunnel?.pending != nil { return "Waiting for you" }
         return isUp ? "Connected" : "Not connected"
     }
 
     private var stateColor: Color {
         if model.connecting != nil || model.tunnel?.pending != nil || model.tunnel?.isRecovering == true
-            || model.tunnel?.captureWarning != nil { return .orange }
+            || model.tunnel?.warning != nil { return .orange }
         return isUp ? Palette.blueDot : Color.secondary.opacity(0.5)
     }
 
@@ -125,9 +125,9 @@ struct MenuView: View {
                     HStack(alignment: .firstTextBaseline) {
                         title(node?.shortName ?? name).lineLimit(1).help(name)
                         Spacer(minLength: 5)
-                        if model.tunnel?.captureWarning == nil && model.skipsRules(for: name) {
+                        if model.tunnel?.warning == nil && model.skipsRules(for: name) {
                             routingInfo
-                        } else if model.tunnel?.isRecovering != true, model.tunnel?.captureWarning == nil,
+                        } else if model.tunnel?.isRecovering != true, model.tunnel?.warning == nil,
                                   let test = model.latency[name], test.ok, let ms = test.latencyMs {
                             Text("\(ms) ms").font(.mono).foregroundStyle(Palette.muted).fixedSize()
                                 .accessibilityLabel("\(ms) milliseconds")
@@ -146,6 +146,8 @@ struct MenuView: View {
                 }
                 if model.tunnel?.isRecovering == true || model.tunnel?.captureWarning != nil {
                     caption("Traffic may go outside the VPN.")
+                } else if let issue = model.tunnel?.uplinkWarning {
+                    caption(issue.hint)
                 }
             }
         }

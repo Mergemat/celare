@@ -91,7 +91,7 @@ func TestCaptureWatcherKeepsRequestedSession(t *testing.T) {
 			t.Helper()
 			time.Sleep(after)
 			synctest.Wait()
-			_, _, got := tunnel.RuntimeInfo()
+			_, _, got, _ := tunnel.RuntimeInfo()
 			if got != want || d.Current() != saved || d.Recovery() != nil || starts.Load() != 1 || d.Tunnel().State != "up" {
 				t.Fatalf("got %q, want %q, starts %d, status %+v", got, want, starts.Load(), d.Tunnel())
 			}
@@ -120,8 +120,40 @@ func TestCaptureWatcherKeepsRequestedSession(t *testing.T) {
 		time.Sleep(time.Minute)
 		synctest.Wait()
 		assertWarnings(t, d, "routes_missing", "capture_cleared", "dns_changed", "capture_cleared", "tun_missing")
-		if _, tun, warning := tunnel.RuntimeInfo(); tun != "" || warning != "" || checks.Load() != last || starts.Load() != 1 || d.Current() != nil || d.Recovery() != nil {
+		if _, tun, warning, _ := tunnel.RuntimeInfo(); tun != "" || warning != "" || checks.Load() != last || starts.Load() != 1 || d.Current() != nil || d.Recovery() != nil {
 			t.Fatalf("disconnected tunnel retained state: status %+v, checks %d, starts %d", d.Tunnel(), checks.Load(), starts.Load())
 		}
 	})
+}
+
+func TestUplinkStatus(t *testing.T) {
+	for issue, text := range map[string]string{
+		"uplink_uncertain":   "Disconnect and reconnect this profile",
+		"uplink_rejected":    "Celare will retry",
+		"uplink_unavailable": "Check your connection",
+	} {
+		info := &api.SystemInfo{UplinkWarning: issue}
+		b, err := json.Marshal(info)
+		if err != nil || string(b) != `{"uplinkWarning":"`+issue+`"}` {
+			t.Fatal("unexpected data", string(b), err)
+		}
+		info.Interface, info.Tun = "private", "sensitive"
+		s := api.Tunnel{TunnelState: daemon.TunnelState{State: "up", Node: "home"}, System: info}
+		var output strings.Builder
+		printTunnel(&output, s)
+		line := output.String()
+		if !strings.Contains(line, text) || strings.Contains(line, "private") || strings.Contains(line, "sensitive") || strings.Contains(line, "bypass") || strings.Count(line, "warning ·") != 1 {
+			t.Fatal(line)
+		}
+		info.CaptureWarning = "dns_changed"
+		output.Reset()
+		printTunnel(&output, s)
+		if !strings.Contains(output.String(), "VPN DNS changed") || strings.Contains(output.String(), text) {
+			t.Fatal(output.String())
+		}
+		s.Recovering = true
+		if uplinkWarning(s) != "" {
+			t.Fatal("stale warning during recovery")
+		}
+	}
 }

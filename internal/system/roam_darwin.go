@@ -2,8 +2,10 @@ package system
 
 import (
 	"errors"
+	"net/netip"
 	"slices"
 	"strconv"
+	"time"
 
 	"github.com/Mergemat/celare/internal/netconf"
 	"github.com/Mergemat/celare/internal/node"
@@ -28,10 +30,10 @@ func ownsScope(spec RouteSpec, r netconf.Route) bool {
 
 // RepairUplink runs only after the watcher has confirmed the observation
 // again under the daemon operation lock. Both children bind their sockets
-// to the interface index. A new gateway on that interface does not require
-// another utun, a resolver change or a new Continuity session.
+// to the interface index. A new path on that same device needs fresh
+// managed transports but no replacement utun, resolver or routing child.
 func (t *Tunnel) RepairUplink(n node.Node, change UplinkChange) bool {
-	if !change.repair || t.InspectCapture == nil {
+	if t.InspectCapture == nil {
 		return false
 	}
 	t.mu.Lock()
@@ -43,7 +45,24 @@ func (t *Tunnel) RepairUplink(n node.Node, change UplinkChange) bool {
 	// Journal an independent copy. Publish the actual ownership even
 	// when repair fails, so Stop can unwind exactly what remains.
 	next := *s
+	next.ScopedRoutes = slices.Clone(s.ScopedRoutes)
 	t.mu.Unlock()
+	if next.rebind != nil && (next.uncertain || !change.repair || hasDeferredScopes(next)) {
+		return t.moveUplink(n, change, next)
+	}
+	if !change.repair {
+		return false
+	}
+	if change.refresh && time.Now().Before(next.retryAfter) {
+		return true
+	}
+	// A failed refresh must retain capture, including failures while the
+	// kernel is replacing our old scoped default.
+	return t.repairScopes(n, change, next) || change.refresh
+}
+
+func (t *Tunnel) repairScopes(n node.Node, change UplinkChange, next session) bool {
+	s := change.session
 	if t.VerifyCapture() != nil {
 		return false
 	}
@@ -63,7 +82,17 @@ func (t *Tunnel) RepairUplink(n node.Node, change UplinkChange) bool {
 		defer t.mu.Unlock()
 		s.ScopedRoutes = owned
 		if commit {
-			s.Address, s.uplink = next.Address, next.uplink
+			s.Address, s.uplink, s.source = next.Address, next.uplink, next.source
+			if change.refresh {
+				s.refreshPending = false
+				s.rejectedSince, s.retryAfter = time.Time{}, time.Time{}
+			}
+		} else if change.refresh {
+			s.uncertain = next.uncertain
+			s.retryAfter = time.Now().Add(5 * time.Second)
+			if s.rejectedSince.IsZero() {
+				s.rejectedSince = time.Now()
+			}
 		}
 	}()
 	journal := func(specs []RouteSpec) bool {
@@ -113,20 +142,47 @@ func (t *Tunnel) RepairUplink(n node.Node, change UplinkChange) bool {
 		return false
 	}
 	next.Address, next.uplink, next.ScopedRoutes = change.address, change.next, owned
-	verified, changed := observeUplink(next, n, routes)
+	next.refreshPending, next.missingConfirmed = false, false
+	if change.refresh || change.source.IsValid() {
+		next.source = change.source
+	}
+	verified, changed := t.observeUplink(next, n, routes)
 	if verified.next == (netconf.Route{}) {
 		// A second disassociation can leave no defaults while the
 		// interface comes back. Keep the tunnel and the old endpoint.
 		// Each mutation above already recorded its actual ownership.
 		return true
 	}
-	if changed || !verified.repair || verified.address != change.address {
+	if changed || !verified.repair || verified.address != change.address || verified.next != change.next {
 		return false
 	}
 	if !journal(owned) {
 		return false
 	}
+	if change.refresh {
+		// The direct router remains bound to this exact name and index. The
+		// scoped defaults must follow the kernel even when CT rejects the
+		// move. Never restore a stale gateway or restart the capture stack.
+		verify := func() bool {
+			if t.VerifyCapture() != nil {
+				return false
+			}
+			routes, err := t.routes()
+			if err != nil {
+				return false
+			}
+			return change.matches(t.observeUplink(next, n, routes))
+		}
+		if !validRebindTarget(change.next.Interface, change.next.Index, change.address) || verified.missing || verified.source != change.source {
+			return true
+		}
+		err := next.rebind.Rebind(change.next.Interface, change.next.Index, netip.MustParseAddr(change.address).String(), verify)
+		if err != nil {
+			next.uncertain = errors.Is(err, errRebindUncertain) || errors.Is(err, errRebindControl)
+			return true
+		}
+	}
 	commit = true
-	t.logf("updated the uplink on %s without restarting the tunnel", next.Interface)
+	t.logf("updated the uplink without restarting the tunnel")
 	return true
 }

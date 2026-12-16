@@ -83,7 +83,7 @@ func TestPrepareSharedSwitch(t *testing.T) {
 				if e != nil {
 					t.Fatal(e)
 				}
-				p := &preparedRouted{core: core, control: control, router: func(cfg []byte, fd *os.File) (Engine, error) {
+				p := &preparedRouted{core: core, control: control, router: func(cfg []byte, fd *os.File, _ int) (Engine, error) {
 					routerCalls++
 					if tun.TunName() != "" || dns || routes != 0 || fd != control || !bytes.Contains(cfg, []byte(live)) || !bytes.Contains(cfg, []byte("block")) {
 						t.Fatal("attached to stale TUN, stale routes or wrong policy")
@@ -225,7 +225,9 @@ func TestPreparedStartupCancellation(t *testing.T) {
 	plan := PacketPlan{Node: n, Interface: "en0", Tun: "utun0", routing: []byte("policy")}
 	done := make(chan error, 1)
 	go func() {
-		p, err := prepareRoutedPacket(ctx, plan, binary, dir, nil, nil, func([]byte, *os.File) (Engine, error) { return nil, errors.New("router started before authentication") })
+		p, err := prepareRoutedPacket(ctx, plan, binary, dir, nil, nil, func([]byte, *os.File, int) (Engine, error) {
+			return nil, errors.New("router started before authentication")
+		})
 		if p != nil {
 			p.discard()
 		}

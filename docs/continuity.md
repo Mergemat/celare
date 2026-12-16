@@ -164,21 +164,24 @@ connection. Disconnecting cancels the retries. The delay grows to one minute.
 If a local route to a Continuity gateway disappears, Celare can retry early
 when it returns. A brief outage between checks can go unnoticed.
 
-When you change Wi-Fi networks, Celare listens for macOS route and address
-changes. It looks for two matching observations before acting on a
-notification. It also checks every five seconds in case it missed a change.
+### Changing networks
 
-On the same interface Celare tries to keep Continuity running, update the
-routes it owns and check the tunnel and DNS again. If your gateway uses
-only IPv6 and the new Wi-Fi offers only IPv4, the VPN still needs IPv6 to
-come back. Apps allowed to connect directly can use the new IPv4 route
-while the tunnel waits.
+Keep the same profile selected. With Celare 0.4.4 and Continuity core
+0.2.6, paired profiles with ordered UDP can move between Wi-Fi, Ethernet
+and a hotspot while the tunnel stays open. Celare checks the new route,
+the pinned gateway and its port permissions before moving traffic.
+Your rules and DNS settings stay in effect. Active downloads can resume
+through the same gateway. Apps that connect directly may have to reconnect.
 
-If the bound interface changes or the repair fails, Celare can restart the
-tunnel. Traffic may use the ordinary network during a restart. Keeping the
-tunnel open cannot keep every connection alive. A direct TCP connection can
-break when its source address changes. These checks cannot tell if a
-gateway has stopped answering on a route that still exists.
+- **Network change failed** means the new path did not pass the check.
+  Celare keeps the old path and retries. An IPv6-only profile still needs
+  a network with IPv6.
+- **Reconnect needed** means Celare could not confirm which path is active.
+  Check your network, then disconnect and reconnect when it is safe.
+
+Older cores and profiles that lack this support may restart the tunnel.
+Traffic can use the ordinary network during a restart. Celare has no
+kill switch.
 
 Before reporting a successful connection, Celare checks the tunnel interface,
 both halves of the IPv4 and IPv6 routing tables and its temporary DNS entry.

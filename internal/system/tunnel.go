@@ -49,6 +49,7 @@ type Tunnel struct {
 	RestorePath string
 	// Native system operations, replaceable in tests.
 	Routes         func() ([]netconf.Route, error)
+	UplinkSource   func(netconf.Route) netip.Addr
 	Interfaces     func() ([]string, error)
 	ChangeRoute    func(add bool, route RouteSpec) error
 	SetDNS         func(enabled bool) error
@@ -79,9 +80,18 @@ type session struct {
 	ScopedRoute *RouteSpec `json:"scopedRoute,omitempty"`
 	// An interrupted installation can leave just a prefix of the route
 	// list. Omitted in successful sessions and older recovery files.
-	AppliedRoutes *int `json:"appliedRoutes,omitempty"`
-	dnsInstalled  bool
-	engine        Engine
+	AppliedRoutes    *int `json:"appliedRoutes,omitempty"`
+	dnsInstalled     bool
+	rebind           uplinkController
+	direct           directController
+	retryAfter       time.Time
+	uncertain        bool
+	rejectedSince    time.Time
+	missingSince     time.Time
+	missingConfirmed bool
+	refreshPending   bool
+	source           netip.Addr // Unique local uplink address, memory only.
+	engine           Engine
 	// The selected route is only needed by the running session's watcher.
 	uplink                      netconf.Route
 	otherFamily                 string // A/AAAA sibling, in memory only
@@ -318,6 +328,14 @@ func (t *Tunnel) start(s daemon.Spec, launch func(PacketPlan) (PacketEngine, err
 			return err
 		}
 		sess.engine = core
+		if !plan.hasDirect {
+			sess.rebind = controllerFor(core)
+		} else if r, ok := core.(*routedPacket); ok && r.direct != nil && plan.moveDirect {
+			sess.rebind, sess.direct = controllerFor(core), r.direct
+		}
+		if sess.rebind != nil && t.UplinkSource != nil {
+			sess.source = t.UplinkSource(up)
+		}
 	} else {
 		dns := s.DNS
 		if len(dns) == 0 {
