@@ -71,7 +71,7 @@ func (a *app) configInitCmd() *cobra.Command {
 			}
 			settings := starterConfig
 			if continuity {
-				settings = defaultSettings + "# Continuity requires a proxy default with no split rules.\n"
+				settings = defaultSettings + "# Continuity uses its packet core directly when no split rules are configured.\n"
 			}
 			f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 			if errors.Is(err, os.ErrExist) {

@@ -398,18 +398,27 @@ func (a *app) serviceRunCmd() *cobra.Command {
 // serviceXrayCmd is the child process the daemon runs each tunnel's Xray
 // in, so stopping a tunnel ends a process and releases its utun.
 func (a *app) serviceXrayCmd() *cobra.Command {
-	return &cobra.Command{
+	var routed bool
+	command := &cobra.Command{
 		Use:    "xray",
 		Short:  "Run one tunnel's Xray (the daemon starts this)",
 		Hidden: true,
 		Args:   exactArgs(0, "no arguments"),
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if err := engine.ServeChild(os.Stdin, os.Stdout); err != nil {
+			var err error
+			if routed {
+				err = engine.ServeRoutedChild(os.Stdin, os.Stdout, os.NewFile(3, "continuity-flows"))
+			} else {
+				err = engine.ServeChild(os.Stdin, os.Stdout)
+			}
+			if err != nil {
 				return exitCode(exitError)
 			}
 			return exitCode(exitOK)
 		},
 	}
+	command.Flags().BoolVar(&routed, "continuity-flows", false, "Route proxy flows through the private Continuity channel")
+	return command
 }
 
 type wallClock struct{}
@@ -470,7 +479,9 @@ func runDaemon(ctx context.Context, configDir string, owner int, socket string) 
 	defer stopStats()
 	stats := packetstats.New(statsCtx)
 	tunnel := &system.Tunnel{
-		StartPacket: system.PacketLauncher(configDir, owner, stats),
+		StartPacket: system.PacketLauncher(configDir, owner, stats, func(cfg []byte, control *os.File) (system.Engine, error) {
+			return engine.StartRouted(engine.Command{Argv: []string{self, "service", "xray", "--continuity-flows"}}, cfg, control)
+		}),
 		StartEngine: func(cfg []byte) (system.Engine, error) {
 			if engines == nil {
 				engines = engine.NewPool(engine.Command{Argv: []string{self, "service", "xray"}})

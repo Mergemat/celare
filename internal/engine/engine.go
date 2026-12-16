@@ -3,6 +3,7 @@ package engine
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 
 	xlog "github.com/xtls/xray-core/common/log"
@@ -18,11 +19,22 @@ type Engine struct {
 
 // Start loads an Xray JSON config and starts serving it.
 func Start(configJSON []byte) (*Engine, error) {
+	return start(configJSON, nil)
+}
+
+func start(configJSON []byte, flows flowDialer) (*Engine, error) {
 	cfg, err := core.LoadConfig("json", bytes.NewReader(configJSON))
 	if err != nil {
 		return nil, fmt.Errorf("xray rejected the config: %w", err)
 	}
-	instance, err := core.New(cfg)
+	ctx := context.Background()
+	if flows != nil {
+		if err := attachContinuity(cfg); err != nil {
+			return nil, err
+		}
+		ctx = context.WithValue(ctx, flowKey{}, flows)
+	}
+	instance, err := core.NewWithContext(ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("xray could not build the config: %w", err)
 	}

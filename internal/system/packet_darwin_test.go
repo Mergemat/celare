@@ -287,7 +287,7 @@ func TestPacketRollback(t *testing.T) {
 		}
 		return f, nil
 	}
-	for _, s := range []daemon.Spec{{Node: n, Default: config.Direct}, {Node: n, Default: config.Proxy, Rules: []config.Rule{{Action: config.Block}}}, {Node: n, Default: config.Proxy, DNS: []string{"https://example.com/dns-query"}}} {
+	for _, s := range []daemon.Spec{{Node: n, Default: config.Action("invalid")}, {Node: n, Default: config.Proxy, Rules: []config.Rule{{Action: config.Block}}}, {Node: n, Default: config.Proxy, DNS: []string{"https://example.com/dns-query"}}} {
 		if tunnel.Start(s) == nil || starts != 0 {
 			t.Fatal("unsupported policy silently ignored")
 		}

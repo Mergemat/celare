@@ -1,15 +1,14 @@
 # Continuity for macOS
 
-This experimental profile uses a separate packet process. Celare opens
-the utun, passes its descriptor to the core and manages routes, DNS and
-recovery. The core runs as the service owner. It reaches the authenticated
-gateway over the selected uplink. No loopback proxy is required.
+Celare manages the system routes, DNS and recovery. Continuity runs as the
+device owner and connects to the gateway. Pairing tests the connection
+without switching your active VPN.
 
 ## Pair with a VPS
 
-In Celare 0.3.1 or later, select **+ → Set up Continuity** or open the **…** menu.
+In Celare 0.4.0 or later, select **+ → Set up Continuity** or open the **…** menu.
 Enter a VPS IP or a configured SSH alias, name the profile and click **Pair VPS**.
-The Mac needs Homebrew or Continuity 0.1.1+. The Linux VPS needs a root SSH login,
+The Mac needs Homebrew or Continuity 0.2.0+. The Linux VPS needs a root SSH login,
 systemd 247+, Python 3.8+ and inbound TCP and UDP on port 8443.
 
 The pairing window uses a known SSH host and key. If you need to verify the host
@@ -25,12 +24,26 @@ traffic to the ordinary network. There is no kill switch.
 
 ## Existing routing settings
 
-A shared configuration needs the proxy default, no split rules and a single
-public IP-based DNS-over-HTTPS URL. If your settings differ, setup will stop
-before contacting the VPS. To continue, enable **Use separate routing**. While
-this profile is active it skips **all** custom rules, including blocks and direct
-routes, and uses `https://1.1.1.1/dns-query` through the gateway. Leave the
-option off if a block must always apply. Other profiles keep their settings.
+**Your rules apply by default.** Leave **Use separate routing** off. Celare
+matches the same ordered domain, IP, GeoIP, GeoSite, port and network rules
+as on your other profiles. A block stops traffic locally. Direct connections
+use your network. Only proxy connections go to the Continuity gateway.
+
+Celare uses its Xray routing engine for shared rules or a direct or block
+default. Sniffed names can select a rule while the original IP stays the
+destination. The routing process hands each proxy flow to Continuity through
+a private socket pair. It never opens a local proxy port. A rejected proxy
+flow fails without a direct retry. With a proxy default and no rules, the
+core handles the packet device directly.
+
+Global DNS and custom proxy resolvers need a public IP over HTTPS, such as
+`https://1.1.1.1/dns-query`. A direct rule can use a local resolver. Its
+DNS traffic leaves through your own network. The isolated gateway test
+measures proxy connectivity independently of direct routes and blocks.
+
+**Use separate routing** skips all global rules, including blocks, for this
+profile only. DNS then goes to 1.1.1.1 over HTTPS through the tunnel.
+Existing full-tunnel profiles retain this choice.
 
 The equivalent CLI for a new profile with separate routing is
 
@@ -97,16 +110,9 @@ profile. If the service is missing or outdated, use the app's Update
 button or `celare service install`. Replacing the service can interrupt
 an active tunnel. Keep a recovery path available.
 
-For a **new, dedicated configuration**, run this before the first import.
-
-```sh
-celare config init --continuity
-```
-
-This creates the proxy default and DoH resolver without any split rules.
-It refuses to overwrite existing settings. The ordinary initializer creates a
-direct rule named `local`. If you want to keep that rule for your other profiles,
-review [separate routing](#existing-routing-settings) before importing.
+For a new configuration, `celare config init` keeps the local direct rule.
+Use `celare config init --continuity` only for a new configuration without
+split rules. Both commands refuse to overwrite existing settings.
 
 ## Local setup
 

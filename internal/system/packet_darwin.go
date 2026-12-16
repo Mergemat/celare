@@ -24,6 +24,7 @@ import (
 	"github.com/Mergemat/celare/internal/netconf"
 	"github.com/Mergemat/celare/internal/node"
 	"github.com/Mergemat/celare/internal/packetstats"
+	"github.com/Mergemat/celare/internal/xrayconf"
 	"golang.org/x/sys/unix"
 )
 
@@ -37,6 +38,7 @@ type PacketEngine interface {
 type PacketPlan struct {
 	Node                node.Node
 	Interface, Tun, DNS string
+	routing             []byte
 }
 
 // Keep this in sync with Continuity's relay.ValidResolverIP. Go considers
@@ -69,8 +71,14 @@ func packetPlan(s daemon.Spec, n node.Node, sess *session) (PacketPlan, error) {
 	if err := n.ValidateContinuity(); err != nil {
 		return PacketPlan{}, err
 	}
-	if s.Default != config.Proxy || len(s.Rules) != 0 {
-		return PacketPlan{}, errors.New("continuity requires default proxy with no split rules (including the starter local rule). Review celare rules list")
+	if s.Default == "" {
+		s.Default = config.Proxy
+	}
+	if s.FullTunnel && (s.Default != config.Proxy || len(s.Rules) != 0) {
+		return PacketPlan{}, errors.New("full-tunnel mode conflicts with routing rules")
+	}
+	if errs := (config.Config{Default: s.Default, Rules: s.Rules}).Check(); len(errs) != 0 {
+		return PacketPlan{}, errors.New("invalid Continuity routing policy, run celare config check")
 	}
 	servers := s.DNS
 	if len(servers) == 0 {
@@ -79,20 +87,51 @@ func packetPlan(s daemon.Spec, n node.Node, sess *session) (PacketPlan, error) {
 	if len(servers) != 1 {
 		return PacketPlan{}, errors.New("continuity requires one DNS-over-HTTPS resolver")
 	}
-	u, err := url.Parse(servers[0])
-	if err != nil || u.Scheme != "https" || u.User != nil || u.Host == "" || u.Path != "/dns-query" || u.RawQuery != "" || u.Fragment != "" || u.Port() != "" && u.Port() != "443" {
-		return PacketPlan{}, errors.New("continuity requires https://IP/dns-query")
+	ip, err := packetDNS(servers[0])
+	if err != nil {
+		return PacketPlan{}, err
+	}
+	plan := PacketPlan{Node: n, Interface: sess.Interface, Tun: sess.Tun, DNS: ip}
+	if s.Default == config.Proxy && len(s.Rules) == 0 {
+		return plan, nil
+	}
+	for i, r := range s.Rules {
+		if r.DNS != "" && r.Action == config.Proxy {
+			if _, err := packetDNS(r.DNS); err != nil {
+				return PacketPlan{}, fmt.Errorf("proxy DNS for rule %d: %w", i+1, err)
+			}
+		}
+	}
+	// Node probes measure the gateway in isolation, with no direct routes.
+	// Only a live shared session creates the routing child and its TUN.
+	if sess.Tun != "" {
+		plan.routing, err = xrayconf.Config(xrayconf.Plan{
+			Node: n, Default: s.Default, Rules: s.Rules, DNS: servers,
+			TUN:           &xrayconf.TUN{Name: sess.Tun, MTU: 1500},
+			BindInterface: sess.Interface, LogLevel: "none",
+		})
+		if err != nil {
+			return PacketPlan{}, err
+		}
+	}
+	return plan, nil
+}
+
+func packetDNS(server string) (string, error) {
+	u, err := url.Parse(server)
+	if err != nil || u.Scheme != "https" || u.User != nil || u.Host == "" || u.Path != "/dns-query" || u.RawPath != "" || u.ForceQuery || u.RawQuery != "" || strings.Contains(server, "#") || strings.HasSuffix(u.Host, ":") || u.Port() != "" && u.Port() != "443" {
+		return "", errors.New("continuity requires https://IP/dns-query")
 	}
 	ip, err := netip.ParseAddr(u.Hostname())
-	if err != nil || !validPacketResolverIP(ip) {
-		return PacketPlan{}, errors.New("continuity requires a public resolver IP")
+	if err != nil || ip.Is6() != strings.HasPrefix(u.Host, "[") || !validPacketResolverIP(ip) {
+		return "", errors.New("continuity requires a public resolver IP")
 	}
-	return PacketPlan{n, sess.Interface, sess.Tun, ip.String()}, nil
+	return ip.String(), nil
 }
 
 // A fixed executable runs as the service's owning user, with no inherited
 // credentials or environment from launchd. Only it opens the user's keys.
-func PacketLauncher(configDir string, owner int, stats *packetstats.History) func(PacketPlan) (PacketEngine, error) {
+func PacketLauncher(configDir string, owner int, stats *packetstats.History, router StartRouter) func(PacketPlan) (PacketEngine, error) {
 	return func(plan PacketPlan) (PacketEngine, error) {
 		if owner <= 0 || !filepath.IsAbs(configDir) {
 			return nil, errors.New("continuity requires a non-root owner and absolute configuration directory")
@@ -124,11 +163,14 @@ func PacketLauncher(configDir string, owner int, stats *packetstats.History) fun
 				return nil, errors.New("continuity-core needs a root-owned executable and protected installation directory")
 			}
 		}
+		cred := &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid)}
+		if len(plan.routing) != 0 {
+			return startRoutedPacket(plan, corePath, configDir, cred, stats.Writer(), router)
+		}
 		dev, err := openPacketDevice(plan.Tun)
 		if err != nil {
 			return nil, err
 		}
-		cred := &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid)}
 		return startPacket(plan, dev, corePath, configDir, cred, stats.Writer())
 	}
 }
@@ -215,7 +257,11 @@ func startPacket(p PacketPlan, dev *os.File, binary, configDir string, cred *sys
 		return nil, err
 	}
 	cfg := p.coreConfig(configDir)
-	cmd := exec.Command(binary, "--managed")
+	mode := "--managed"
+	if len(p.routing) != 0 {
+		mode = "--managed-flows"
+	}
+	cmd := exec.Command(binary, mode)
 	cmd.Dir = "/"
 	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: cred}
 	cmd.Env = []string{"PATH=/usr/bin:/bin"}

@@ -40,7 +40,25 @@ type Process struct {
 }
 
 func prepare(c Command) (*Process, error) {
+	return prepareWithFiles(c, nil)
+}
+
+// StartRouted starts a single-use routing child. It never enters the pool.
+// Its private data path is independent of the stdin configuration/lifetime pipe.
+func StartRouted(c Command, cfg []byte, control *os.File) (*Process, error) {
+	if control == nil {
+		return nil, errors.New("missing Continuity control socket")
+	}
+	p, err := prepareWithFiles(c, []*os.File{control})
+	if err != nil {
+		return nil, err
+	}
+	return p.start(cfg)
+}
+
+func prepareWithFiles(c Command, files []*os.File) (*Process, error) {
 	cmd := exec.Command(c.Argv[0], c.Argv[1:]...)
+	cmd.ExtraFiles = files
 	cmd.Env, cmd.Stderr = c.Env, os.Stderr
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -130,6 +148,10 @@ func (p *Process) Close() error {
 // ServeChild waits for a config without opening a tunnel, then serves until
 // signalled or its parent closes stdin. The process owns no on-disk secrets.
 func ServeChild(stdin io.Reader, stdout io.Writer) error {
+	return serveChild(stdin, stdout, nil)
+}
+
+func serveChild(stdin io.Reader, stdout io.Writer, flows flowDialer) error {
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGTERM, syscall.SIGINT)
 	defer signal.Stop(stop)
@@ -139,7 +161,7 @@ func ServeChild(stdin io.Reader, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	e, err := Start(cfg)
+	e, err := start(cfg, flows)
 	if err != nil {
 		fmt.Fprintln(stdout, errorLine+err.Error())
 		return err

@@ -23,7 +23,7 @@ struct ContinuitySetupTests {
             try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: file.path)
         }
 
-        func helper(_ body: String, version: String = "0.1.1", file: String = "continuity") throws {
+        func helper(_ body: String, version: String = "0.2.0", file: String = "continuity") throws {
             try script(file, """
                 if [ "$1" = "--version" ]; then
                     echo 'continuity \(version) (abc123)'
@@ -122,8 +122,8 @@ struct ContinuitySetupTests {
     }
 
     @Test func installAndUpgradeAreVersionChecked() async throws {
-        for good in ["0.1.1", "v0.1.2", "0.10.0", "1.0.0"] { #expect(ContinuitySetup.supported(good)) }
-        for bad in ["0.1.0", "0.1.1-rc1", "dev", "0.1", "0.1.01", "0.1.1 junk"] { #expect(!ContinuitySetup.supported(bad)) }
+        for good in ["0.2.0", "v0.2.1", "0.10.0", "1.0.0"] { #expect(ContinuitySetup.supported(good)) }
+        for bad in ["0.1.0", "0.1.1", "0.1.9", "0.2.0-rc1", "dev", "0.2", "0.2.01", "0.2.0 junk"] { #expect(!ContinuitySetup.supported(bad)) }
         for old in [false, true] {
             let f = try Fixture()
             defer { f.clean() }

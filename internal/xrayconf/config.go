@@ -120,17 +120,34 @@ func sniffingFor(rules []config.Rule) sniffing {
 	return s
 }
 
+// Both the block outbound and the placeholder for the private Continuity
+// transport must be safe to load even without a running packet core.
+func blocked(tag string) OutboundObject {
+	return OutboundObject{Tag: tag, Protocol: "freedom", Settings: json.RawMessage(`{"firewall":[{"action":"block","delay":0,"logLevel":"none"}]}`)}
+}
+
 // Config renders a complete Xray JSON config for the plan.
 func Config(p Plan) ([]byte, error) {
-	proxy, err := Outbound(p.Node, tagProxy)
-	if err != nil {
-		return nil, err
+	var proxy OutboundObject
+	if p.Node.Protocol == node.Continuity {
+		if err := p.Node.ValidateContinuity(); err != nil {
+			return nil, err
+		}
+		// Only the dedicated child replaces this deny-all placeholder,
+		// after it receives the handle for the device owner's packet core.
+		proxy = blocked(tagProxy)
+	} else {
+		var err error
+		proxy, err = Outbound(p.Node, tagProxy)
+		if err != nil {
+			return nil, err
+		}
 	}
 	direct := OutboundObject{Tag: tagDirect, Protocol: "freedom"}
 	if p.BindInterface != "" {
 		for _, o := range []*OutboundObject{&proxy, &direct} {
-			// The companion owns the physical uplink. Its control socket stays on loopback.
-			if o == &proxy && p.Node.Protocol == node.LocalSOCKS {
+			// Companions own their physical uplink.
+			if o == &proxy && (p.Node.Protocol == node.LocalSOCKS || p.Node.Protocol == node.Continuity) {
 				continue
 			}
 			if o.StreamSettings == nil {
@@ -154,7 +171,7 @@ func Config(p Plan) ([]byte, error) {
 			proxy,
 			direct,
 			// Xray otherwise delays blocked connections by 30–90 seconds.
-			{Tag: tagBlock, Protocol: "freedom", Settings: json.RawMessage(`{"firewall":[{"action":"block","delay":0,"logLevel":"none"}]}`)},
+			blocked(tagBlock),
 			{Tag: tagDNS, Protocol: "dns"},
 		},
 		Routing: routing{DomainStrategy: "AsIs"},
@@ -168,7 +185,7 @@ func Config(p Plan) ([]byte, error) {
 	sniff := sniffingFor(p.Rules)
 	// Local UDP relays may require literal addresses. Keep the destination
 	// intact even when an HTTP, TLS or QUIC name is available for routing.
-	if p.Node.Protocol == node.LocalSOCKS {
+	if p.Node.Protocol == node.LocalSOCKS || p.Node.Protocol == node.Continuity {
 		sniff.RouteOnly = true
 	}
 	var dnsRules []routingRule

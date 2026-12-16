@@ -282,6 +282,7 @@ struct ContinuitySetupView: View {
                            : "Web traffic on TCP ports 80 and 443, and UDP port 443.")
                     Toggle("Use separate routing", isOn: $pairing.form.fullTunnel)
                         .toggleStyle(.checkbox)
+                        .help("Leave off to keep your routing rules and blocks.")
                 }
                 .padding(.top, 9)
             } label: {
@@ -294,11 +295,11 @@ struct ContinuitySetupView: View {
                     }
                 }
             }
-            if pairing.advanced || pairing.form.fullTunnel {
+            if pairing.form.fullTunnel {
                 NoteCard(tint: .orange) {
                     HStack(alignment: .top, spacing: 8) {
                         Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
-                        Text("When enabled, only this profile skips all custom rules, including blocks. DNS uses 1.1.1.1 through the tunnel.")
+                        Text("This profile skips all rules, including blocks. DNS goes through the tunnel to 1.1.1.1.")
                             .font(.system(size: 12))
                             .fixedSize(horizontal: false, vertical: true)
                     }

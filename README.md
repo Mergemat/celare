@@ -37,8 +37,8 @@ over SSH and tests **My VPS**. Your current connection stays active until you se
 
 Use a Linux VPS with root SSH access and allow TCP and UDP on 8443.
 Under **Advanced**, choose **All public ports** for apps beyond web browsing.
-If you have split rules, **Use separate routing** skips every global rule, including blocks,
-only while this profile is selected. Other profiles keep their settings.
+Continuity uses your routing rules by default. Leave **Use separate routing** off to
+keep your blocks and direct routes.
 
 [Setup and rollback](docs/continuity.md) · [What a provider can see](https://github.com/Mergemat/continuity/blob/main/PRIVACY.md)
 
