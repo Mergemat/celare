@@ -418,3 +418,53 @@ func TestDisconnectCannotSendATrafficCheck(t *testing.T) {
 		t.Fatal("ordinary disconnect failed")
 	}
 }
+
+func TestStopCancelsPendingAuthentication(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte(configTOML), 0600); err != nil {
+		t.Fatal(err)
+	}
+	socket, err := os.CreateTemp("/tmp", "celare-*.sock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	socket.Close()
+	defer os.Remove(socket.Name())
+	tun := &fakeTunnel{}
+	d := daemon.New(tun, realClock{}, okProbe{})
+	srv := &api.Server{Daemon: d, ConfigDir: dir, StatePath: filepath.Join(dir, "state.json")}
+	started := make(chan struct{})
+	d.Prepare = func(ctx context.Context, s daemon.Spec) (*daemon.Prepared, error) {
+		close(started)
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(4 * time.Second):
+			return nil, errors.New("authentication timed out")
+		}
+	}
+	stop, err := srv.Listen(socket.Name(), os.Getuid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	client := api.NewClient(socket.Name())
+	if _, err := client.CreateChange(t.Context(), api.ChangeRequest{Action: "connect", Node: "tokyo"}); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := client.CreateChange(t.Context(), api.ChangeRequest{Action: "connect", Node: "osaka"})
+		done <- err
+	}()
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("authentication did not start")
+	}
+	stop()
+	err = <-done
+	if err == nil || !strings.Contains(err.Error(), context.Canceled.Error()) || tun.running != "tokyo" || d.Current().NodeName != "tokyo" {
+		t.Fatalf("unexpected shutdown state: %v", err)
+	}
+}

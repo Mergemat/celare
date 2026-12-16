@@ -135,9 +135,16 @@ func (s *Server) Listen(path string, uid int) (func(), error) {
 		l.Close()
 		return nil, err
 	}
-	srv := &http.Server{Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	requests, stopRequests := context.WithCancel(context.Background())
+	srv := &http.Server{
+		Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second,
+		BaseContext: func(net.Listener) context.Context { return requests },
+	}
 	go srv.Serve(l)
 	return func() {
+		// Interrupt authentication while the previous tunnel is still up.
+		// Committed changes already detach their traffic checks from this context.
+		stopRequests()
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		srv.Shutdown(ctx)

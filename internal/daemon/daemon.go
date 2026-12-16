@@ -162,6 +162,14 @@ const (
 	probeTimeout = 10 * time.Second
 )
 
+// Prepared holds an authenticated replacement until an explicit switch.
+// Discard releases any resources that Start did not transfer to the tunnel.
+// Both callbacks run serially under the same lock as Stop and Start.
+type Prepared struct {
+	Start   func() error
+	Discard func()
+}
+
 type Daemon struct {
 	tunnel Tunnel
 	clock  Clock
@@ -170,6 +178,9 @@ type Daemon struct {
 	// Preflight checks a proposed node locally before an explicit switch
 	// can stop a session or discard a pending recovery target.
 	Preflight func(node.Node) error
+	// Prepare can acquire a replacement while the previous routes are
+	// still live. A nil result requests the ordinary Start path.
+	Prepare func(context.Context, Spec) (*Prepared, error)
 
 	// OnSettled receives the committed intent. Losing connectivity while
 	// resuming it does not count as a request to disconnect.
@@ -275,6 +286,24 @@ func (d *Daemon) apply(ctx context.Context, r Request, resume bool) (Change, err
 		}
 	}
 
+	var prepared *Prepared
+	if !resume && r.Spec != nil && d.Prepare != nil && d.Current() != nil {
+		if err := ctx.Err(); err != nil {
+			return Change{}, err
+		}
+		p, err := d.Prepare(ctx, *r.Spec)
+		if err != nil {
+			return Change{}, fmt.Errorf("%w: %s: %w", ErrStartFailed, describe(r.Spec), err)
+		}
+		if p != nil {
+			defer p.Discard()
+			if err := ctx.Err(); err != nil {
+				return Change{}, err
+			}
+			prepared = p
+		}
+	}
+
 	// A failed manual reconnect during backoff must not cancel the
 	// previous, already committed retry or authorize a changed snapshot.
 	var retry *Spec
@@ -284,7 +313,7 @@ func (d *Daemon) apply(ctx context.Context, r Request, resume bool) (Change, err
 		retry = d.Recovery()
 	}
 	d.setRecovery(nil)
-	if err := d.switchTo(r.Spec); err != nil {
+	if err := d.switchPrepared(r.Spec, prepared); err != nil {
 		if retry != nil && errors.Is(err, ErrStartFailed) && d.Current() == nil {
 			d.setRecovery(retry)
 		}
@@ -365,6 +394,10 @@ func appendCapped(cs []*Change, c *Change) []*Change {
 // switchTo runs under op. Stop detaches the session before cleanup and
 // Start can take time, so only publish a tunnel after Start succeeds.
 func (d *Daemon) switchTo(to *Spec) error {
+	return d.switchPrepared(to, nil)
+}
+
+func (d *Daemon) switchPrepared(to *Spec, prepared *Prepared) error {
 	d.mu.Lock()
 	from := d.current
 	d.mu.Unlock()
@@ -377,7 +410,11 @@ func (d *Daemon) switchTo(to *Spec) error {
 	if to == nil {
 		return nil
 	}
-	if err := d.tunnel.Start(*to); err != nil {
+	start := func() error { return d.tunnel.Start(*to) }
+	if prepared != nil {
+		start = prepared.Start
+	}
+	if err := start(); err != nil {
 		startErr := fmt.Errorf("%w: %s: %w", ErrStartFailed, describe(to), err)
 		if from == nil {
 			return fmt.Errorf("%w; the tunnel is down", startErr)

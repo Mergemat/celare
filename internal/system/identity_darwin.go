@@ -2,6 +2,7 @@ package system
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
@@ -29,10 +30,15 @@ func IdentityPreflight(configDir string, owner int) func(node.Node) error {
 }
 
 func checkServiceIdentity(configDir string, n node.Node, owner int) error {
+	_, err := servicePair(configDir, n, owner)
+	return err
+}
+
+func servicePair(configDir string, n node.Node, owner int) (certPair, error) {
 	if owner <= 0 || uint64(owner) > math.MaxUint32 || !filepath.IsAbs(configDir) {
-		return errors.New("continuity requires a non-root owner and absolute configuration directory")
+		return certPair{}, errors.New("continuity requires a non-root owner and absolute configuration directory")
 	}
-	return checkContinuityIdentity(configDir, n, uint32(owner), time.Now())
+	return checkedPair(configDir, n, uint32(owner), time.Now())
 }
 
 // ContinuityExpiry reports the earlier public certificate deadline to the
@@ -56,7 +62,17 @@ func ContinuityExpiry(configDir string, n node.Node) *time.Time {
 }
 
 func checkContinuityIdentity(configDir string, n node.Node, owner uint32, now time.Time) error {
-	return inspectContinuityIdentity(configDir, n, owner, func(role string, cert *x509.Certificate) error {
+	_, err := checkedPair(configDir, n, owner, now)
+	return err
+}
+
+// Keep an in-memory fingerprint of the two public certificates only.
+// A pairing renewal invalidates any core prepared from the previous pair.
+type certPair struct{ device, gateway [sha256.Size]byte }
+
+func checkedPair(configDir string, n node.Node, owner uint32, now time.Time) (certPair, error) {
+	var pair certPair
+	err := inspectContinuityIdentity(configDir, n, owner, func(role string, cert *x509.Certificate) error {
 		if now.After(cert.NotAfter) {
 			return fmt.Errorf("Continuity %s certificate has expired. Renew the pairing certificates on the Mac and gateway", role)
 		}
@@ -66,6 +82,7 @@ func checkContinuityIdentity(configDir string, n node.Node, owner uint32, now ti
 		// A healthy primary can otherwise conceal a broken alternate until
 		// the next handoff. Check both IPs before stopping a working VPN.
 		if role == "gateway" {
+			pair.gateway = sha256.Sum256(cert.Raw)
 			if cert.VerifyHostname(n.Address) != nil {
 				return errors.New("Continuity gateway certificate does not cover the configured IP. Check the saved pairing")
 			}
@@ -75,9 +92,12 @@ func checkContinuityIdentity(configDir string, n node.Node, owner uint32, now ti
 					return errors.New("Continuity gateway certificate does not cover the alternate IP. Check the saved pairing")
 				}
 			}
+		} else {
+			pair.device = sha256.Sum256(cert.Raw)
 		}
 		return nil
 	})
+	return pair, err
 }
 
 // The service runs as root, so check against the account that will run the

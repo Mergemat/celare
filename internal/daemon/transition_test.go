@@ -522,3 +522,105 @@ func TestProbeHistoryKeepsOnlyOrigin(t *testing.T) {
 		}
 	}
 }
+
+func TestSwitchPreparesBeforeStop(t *testing.T) {
+	for _, state := range []string{"unreachable", "canceled", "cleanup failed", "attach failed", "connected", "reverted"} {
+		t.Run(state, func(t *testing.T) {
+			tun, clock := &transitionTunnel{}, &fakeClock{}
+			d := daemon.New(tun, clock, nil)
+			from, to := spec("live"), spec("destination")
+			connect(t, d, daemon.Request{Action: daemon.Connect, Spec: from})
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			gateway := errors.New("unreachable gateway")
+			prepare, stop, attach, cleanup, rollback := 0, 0, 0, 0, 0
+			started := d.Tunnel().Since
+			clock.now = started.Add(time.Minute)
+			tun.onStart = func(s daemon.Spec) error {
+				if s.NodeName != from.NodeName || attach != 1 {
+					t.Fatal("wrong spec on rollback or second cold start")
+				}
+				rollback++
+				return nil
+			}
+			tun.onStop = func() error {
+				stop++
+				if prepare != 1 {
+					t.Fatal("stopped before authenticating")
+				}
+				if state == "cleanup failed" {
+					return errors.New("cleanup")
+				}
+				return nil
+			}
+			d.Prepare = func(_ context.Context, s daemon.Spec) (*daemon.Prepared, error) {
+				if s.NodeName != to.NodeName || d.Current() != from || d.Tunnel().Since != started || tun.Running() != from.NodeName {
+					t.Fatal("old tunnel detached during preparation")
+				}
+				prepare++
+				if state == "unreachable" {
+					return nil, gateway
+				}
+				if state == "canceled" {
+					cancel()
+				}
+				return &daemon.Prepared{
+					Discard: func() { cleanup++ },
+					Start: func() error {
+						if cleanup != 0 || d.Current() != nil || tun.Running() != "" || stop != 1 {
+							t.Fatal("attachment out of sequence")
+						}
+						attach++
+						if state == "attach failed" {
+							return gateway
+						}
+						return tun.fakeTunnel.Start(s)
+					},
+				}, nil
+			}
+			r := daemon.Request{Action: daemon.Connect, Spec: to, DryRun: true}
+			if _, err := d.Apply(ctx, r); err != nil || prepare != 0 || stop != 0 {
+				t.Fatalf("dry run performed preparation: %v", err)
+			}
+			r.DryRun = false
+			if state == "reverted" {
+				r.ConfirmWithin = time.Minute
+			}
+			_, err := d.Apply(ctx, r)
+			if prepare != 1 || (state != "unreachable" && cleanup != 1) {
+				t.Fatalf("prepared %d / disposed %d", prepare, cleanup)
+			}
+			switch state {
+			case "unreachable", "canceled":
+				want := gateway
+				if state == "canceled" {
+					want = context.Canceled
+				}
+				if !errors.Is(err, want) || stop+attach+rollback != 0 || d.Current() != from || tun.Running() != from.NodeName || d.Tunnel().Since != started {
+					t.Fatalf("failed preparation disturbed the old tunnel: %v", err)
+				}
+			case "cleanup failed":
+				if err == nil || stop != 1 || attach+rollback != 0 || d.Current() != nil {
+					t.Fatal("continued after stop failure")
+				}
+			case "attach failed":
+				if !errors.Is(err, gateway) || !errors.Is(err, daemon.ErrStartFailed) || rollback != 1 || d.Current() != from || tun.Running() != from.NodeName {
+					t.Fatal("rollback failed")
+				}
+			default:
+				if err != nil || attach != 1 || rollback != 0 || d.Current() != to || tun.Running() != to.NodeName {
+					t.Fatalf("failed to commit: %v", err)
+				}
+				if state == "reverted" {
+					if _, err := d.Apply(ctx, r); !errors.Is(err, daemon.ErrPending) {
+						t.Fatal(err)
+					}
+					clock.fireAll()
+					if prepare != 1 || rollback != 1 || cleanup != 1 || d.Current() != from {
+						t.Fatal("reused prepared resources during revert")
+					}
+				}
+			}
+		})
+	}
+}

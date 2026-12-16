@@ -139,6 +139,27 @@ func TestManagedPacketDriver(t *testing.T) {
 			}, nil
 		}
 	}
+	// Authenticate the companion's real shared core while its descriptor
+	// is idle. Canceling the startup context after readiness must not kill
+	// the session. The regular fixture below still exercises packet mode.
+	if cfg.Alternate == "" && !cfg.UDPRepair && !cfg.UDPRetry && !cfg.Extended {
+		ctx, cancel := context.WithCancel(t.Context())
+		plan, err := packetPlan(daemon.Spec{Node: n, Default: config.Proxy, Rules: []config.Rule{{Action: config.Block, Network: "udp", Port: "443"}}}, n, &session{Interface: "lo0", Tun: "utun70"})
+		if err != nil {
+			cancel()
+			t.Fatal(err)
+		}
+		prepared, err := prepareRoutedPacket(ctx, plan, os.Getenv("CELARE_PACKET_BINARY"), dir, nil, nil, func([]byte, *os.File) (Engine, error) { t.Fatal("no TUN before authentication"); return nil, nil })
+		cancel()
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = prepared.core.Check()
+		prepared.discard()
+		if err != nil {
+			t.Fatalf("prepared session did not survive request: %v", err)
+		}
+	}
 	lost := make(chan struct{})
 	tunnel.OnEngineExit = func() { close(lost) }
 	stats := packetstats.New(t.Context())

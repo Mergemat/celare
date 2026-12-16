@@ -95,7 +95,9 @@ func TestWatchTunnelRestartsAnEngineThatDies(t *testing.T) {
 	}
 	es.last().Close() // dies without the tunnel stopping it
 	deadline := time.Now().Add(5 * time.Second)
-	for es.count() < 2 && time.Now().Before(deadline) {
+	// Engine launch precedes route installation, the final reachability
+	// check and publication of the recovered session.
+	for (es.count() < 2 || d.Current() != tokyo) && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	if es.count() != 2 || tunnel.EngineExited() {

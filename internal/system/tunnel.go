@@ -246,6 +246,10 @@ func (t *Tunnel) TunName() string {
 }
 
 func (t *Tunnel) Start(s daemon.Spec) error {
+	return t.start(s, t.StartPacket)
+}
+
+func (t *Tunnel) start(s daemon.Spec, launch func(PacketPlan) (PacketEngine, error)) error {
 	t.mu.Lock()
 	running := t.session != nil
 	t.mu.Unlock()
@@ -291,14 +295,14 @@ func (t *Tunnel) Start(s daemon.Spec) error {
 
 	var core PacketEngine
 	if n.Protocol == node.Continuity {
-		if t.StartPacket == nil {
+		if launch == nil {
 			return errors.New("continuity-core is unavailable")
 		}
 		plan, err := packetPlan(s, n, sess)
 		if err != nil {
 			return err
 		}
-		core, err = t.StartPacket(plan)
+		core, err = launch(plan)
 		if err != nil {
 			return err
 		}

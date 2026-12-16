@@ -483,10 +483,11 @@ func runDaemon(ctx context.Context, configDir string, owner int, socket string) 
 	statsCtx, stopStats := context.WithCancel(ctx)
 	defer stopStats()
 	stats := packetstats.New(statsCtx)
+	startRouter := func(cfg []byte, control *os.File) (system.Engine, error) {
+		return engine.StartRouted(engine.Command{Argv: []string{self, "service", "xray", "--continuity-flows"}}, cfg, control)
+	}
 	tunnel := &system.Tunnel{
-		StartPacket: system.PacketLauncher(configDir, owner, stats, func(cfg []byte, control *os.File) (system.Engine, error) {
-			return engine.StartRouted(engine.Command{Argv: []string{self, "service", "xray", "--continuity-flows"}}, cfg, control)
-		}),
+		StartPacket: system.PacketLauncher(configDir, owner, stats, startRouter),
 		StartEngine: func(cfg []byte) (system.Engine, error) {
 			if engines == nil {
 				engines = engine.NewPool(engine.Command{Argv: []string{self, "service", "xray"}})
@@ -514,6 +515,7 @@ func runDaemon(ctx context.Context, configDir string, owner int, socket string) 
 	}
 	d := daemon.New(tunnel, wallClock{}, systemProbe{})
 	d.Preflight = system.IdentityPreflight(configDir, owner)
+	d.Prepare = tunnel.PrepareSwitch(configDir, owner, stats, startRouter)
 	srv := &api.Server{
 		Diagnose:  diagnose(tunnel),
 		Version:   Version,

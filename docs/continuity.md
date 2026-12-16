@@ -26,7 +26,12 @@ same port. Allow TCP and UDP on both addresses. One profile can keep
 working when a network loses a route to one family. Setup never adds a
 second IP to an existing gateway or replaces its credentials.
 
-Selecting a profile while connected switches the VPN immediately. For a timed rollback, use
+When switching to a Continuity profile with shared routing rules, Celare 0.4.3
+keeps your current VPN up while it authenticates the gateway. If the gateway
+cannot be reached, your current VPN stays connected. Full tunnel and profiles
+that proxy everything without rules still need to open a new tunnel first.
+
+Selecting a profile starts the change. For a timed rollback, use
 `celare connect "My VPS" --confirm 60s`. Check your apps and run `celare confirm ID`
 with the returned ID to keep the connection. A tunnel change can briefly expose
 traffic to the ordinary network. There is no kill switch.

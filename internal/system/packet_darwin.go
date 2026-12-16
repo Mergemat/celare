@@ -2,6 +2,7 @@ package system
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -136,34 +137,10 @@ func PacketLauncher(configDir string, owner int, stats *packetstats.History, rou
 		if err := checkServiceIdentity(configDir, plan.Node, owner); err != nil {
 			return nil, err
 		}
-		account, err := user.LookupId(strconv.Itoa(owner))
+		cred, err := packetCredential(owner)
 		if err != nil {
 			return nil, err
 		}
-		gid, err := strconv.ParseUint(account.Gid, 10, 32)
-		if err != nil {
-			return nil, err
-		}
-		uid, err := strconv.ParseUint(account.Uid, 10, 32)
-		if err != nil || uid != uint64(owner) || gid == 0 {
-			return nil, errors.New("invalid continuity owner")
-		}
-		for path := corePath; path != "/"; path = filepath.Dir(path) {
-			info, err := os.Lstat(path)
-			if err != nil {
-				return nil, fmt.Errorf("check continuity-core installation: %w", err)
-			}
-			mode := info.Mode()
-			protected := info.Sys().(*syscall.Stat_t).Uid == 0 && mode.Perm()&0022 == 0 && mode&(os.ModeSymlink|os.ModeSetuid|os.ModeSetgid) == 0
-			valid := info.IsDir()
-			if path == corePath {
-				valid = mode.IsRegular() && mode.Perm()&1 != 0
-			}
-			if !protected || !valid {
-				return nil, errors.New("continuity-core needs a root-owned executable and protected installation directory")
-			}
-		}
-		cred := &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid)}
 		if len(plan.routing) != 0 {
 			return startRoutedPacket(plan, corePath, configDir, cred, stats.Writer(), router)
 		}
@@ -173,6 +150,37 @@ func PacketLauncher(configDir string, owner int, stats *packetstats.History, rou
 		}
 		return startPacket(plan, dev, corePath, configDir, cred, stats.Writer())
 	}
+}
+
+func packetCredential(owner int) (*syscall.Credential, error) {
+	account, err := user.LookupId(strconv.Itoa(owner))
+	if err != nil {
+		return nil, err
+	}
+	gid, err := strconv.ParseUint(account.Gid, 10, 32)
+	if err != nil {
+		return nil, err
+	}
+	uid, err := strconv.ParseUint(account.Uid, 10, 32)
+	if err != nil || uid != uint64(owner) || gid == 0 {
+		return nil, errors.New("invalid continuity owner")
+	}
+	for path := corePath; path != "/"; path = filepath.Dir(path) {
+		info, err := os.Lstat(path)
+		if err != nil {
+			return nil, fmt.Errorf("check continuity-core installation: %w", err)
+		}
+		mode := info.Mode()
+		protected := info.Sys().(*syscall.Stat_t).Uid == 0 && mode.Perm()&0022 == 0 && mode&(os.ModeSymlink|os.ModeSetuid|os.ModeSetgid) == 0
+		valid := info.IsDir()
+		if path == corePath {
+			valid = mode.IsRegular() && mode.Perm()&1 != 0
+		}
+		if !protected || !valid {
+			return nil, errors.New("continuity-core needs a root-owned executable and protected installation directory")
+		}
+	}
+	return &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid)}, nil
 }
 
 func openPacketDevice(name string) (*os.File, error) {
@@ -252,7 +260,15 @@ func (p PacketPlan) coreConfig(configDir string) map[string]any {
 // startPacket takes ownership of dev including on errors. Production callers
 // supply the fixed installation path and a non-root credential.
 func startPacket(p PacketPlan, dev *os.File, binary, configDir string, cred *syscall.Credential, diagnostics io.Writer) (PacketEngine, error) {
+	return startPacketContext(context.Background(), p, dev, binary, configDir, cred, diagnostics)
+}
+
+// The request owns startup only. A committed session outlives its caller.
+func startPacketContext(ctx context.Context, p PacketPlan, dev *os.File, binary, configDir string, cred *syscall.Credential, diagnostics io.Writer) (PacketEngine, error) {
 	defer dev.Close()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if err := p.Node.ValidateContinuity(); err != nil {
 		return nil, err
 	}
@@ -302,16 +318,21 @@ func startPacket(p PacketPlan, dev *os.File, binary, configDir string, cred *sys
 		close(proc.done)
 	}()
 	if err = json.NewEncoder(in).Encode(cfg); err == nil {
-		err = proc.wait()
+		err = proc.wait(ctx)
 	}
 	if err != nil {
+		if ctx.Err() != nil {
+			_ = cmd.Process.Kill()
+		}
 		proc.Close()
 		return nil, err
 	}
 	return proc, nil
 }
-func (p *packetProcess) wait() error {
+func (p *packetProcess) wait(ctx context.Context) error {
 	select {
+	case <-ctx.Done():
+		return ctx.Err()
 	case <-p.done:
 		return errors.New("continuity-core exited before gateway confirmation")
 	case <-time.After(8 * time.Second):
@@ -324,7 +345,7 @@ func (p *packetProcess) Check() error {
 	if _, err := io.WriteString(p.in, "check\n"); err != nil {
 		return err
 	}
-	return p.wait()
+	return p.wait(context.Background())
 }
 func (p *packetProcess) Done() <-chan struct{} { return p.done }
 func (p *packetProcess) Close() error {
