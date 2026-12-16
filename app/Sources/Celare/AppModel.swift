@@ -454,6 +454,8 @@ final class AppModel {
             }
             for (node, result) in zip(pair.nodes, results) { downloads[node] = result }
             comparison?.results = results
+        } catch is CancellationError {
+            comparison = nil
         } catch {
             guard comparison != nil else { return }
             comparison = nil

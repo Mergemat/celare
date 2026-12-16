@@ -21,3 +21,5 @@ jobs:
       - name: Check Go dependencies for known vulnerabilities
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
       - run: make test
+      - name: Test helper cancellation with a constrained Swift executor
+        run: make test-constrained

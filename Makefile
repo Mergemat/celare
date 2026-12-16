@@ -20,7 +20,7 @@ SWIFT_SDK ?= $(SDKROOT)
 SDK_FLAGS = $(if $(SWIFT_SDK),--sdk "$(SWIFT_SDK)")
 SDK_VERSION = $(shell xcrun --sdk "$(or $(SWIFT_SDK),macosx)" --show-sdk-version)
 
-.PHONY: test cli app release run icon clean
+.PHONY: test test-constrained cli app release run icon clean
 
 # The standalone Apple toolchain can keep TestingMacros in a nested plugin directory.
 TEST_PLUGIN_DIR = $(dir $(shell xcrun --find swiftc))../lib/swift/host/plugins/testing
@@ -28,6 +28,11 @@ TEST_PLUGIN_FLAGS = $(if $(wildcard $(TEST_PLUGIN_DIR)/libTestingMacros.dylib),-
 test:
 	go test ./...
 	cd app && swift test $(SDK_FLAGS) $(TEST_PLUGIN_FLAGS)
+
+# Reuse the test binary built above. Blocking on a helper in a detached
+# Swift task can prevent the task that cancels it from ever running.
+test-constrained:
+	cd app && LIBDISPATCH_COOPERATIVE_POOL_STRICT=1 swift test $(SDK_FLAGS) $(TEST_PLUGIN_FLAGS) --skip-build
 
 # Include the deployment target in Go's build cache key as well.
 cli: export CGO_LDFLAGS := $(CGO_LDFLAGS) -mmacosx-version-min=$(MACOSX_DEPLOYMENT_TARGET)

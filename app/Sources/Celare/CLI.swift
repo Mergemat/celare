@@ -30,8 +30,26 @@ struct CLI: Sendable {
         let error: Failure?
     }
 
+    // A helper can take seconds or wait for a user decision. Reading its
+    // pipe on Swift's cooperative executor can starve the task that needs
+    // to cancel it. Keep status and control work independent of ping probes.
+    private static let commands: OperationQueue = {
+        let queue = OperationQueue()
+        queue.name = "sh.celare.commands"
+        queue.qualityOfService = .userInitiated
+        return queue
+    }()
+
+    static func waitForCommand<T: Sendable>(_ operation: @escaping @Sendable () throws -> T) async throws -> T {
+        try await withCheckedThrowingContinuation { continuation in
+            commands.addOperation {
+                continuation.resume(with: Result { try operation() })
+            }
+        }
+    }
+
     func run<T: Decodable & Sendable>(_ args: [String], as: T.Type = T.self) async throws -> T {
-        try await Task.detached { try runSync(args, as: T.self) }.value
+        try await Self.waitForCommand { try runSync(args, as: T.self) }
     }
 
     func runSync<T: Decodable>(_ args: [String], as: T.Type = T.self,
@@ -80,7 +98,7 @@ struct CLI: Sendable {
     }
 
     func installService() async throws {
-        try await Task.detached {
+        try await Self.waitForCommand {
             let prompt = Process()
             prompt.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
             prompt.arguments = installerArguments
@@ -95,7 +113,7 @@ struct CLI: Sendable {
                 throw Failure(code: "install_failed", message: "The service update didn’t finish.",
                               hint: "Try again or run celare service install in Terminal for details.")
             }
-        }.value
+        }
     }
 }
 

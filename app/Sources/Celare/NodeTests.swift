@@ -95,6 +95,10 @@ struct DownloadComparison: Sendable {
 final class ComparisonRun: Sendable {
     private let state = OSAllocatedUnfairLock(initialState: (process: Process?.none, cancelled: false))
 
+    func checkCancellation() throws {
+        if state.withLock({ $0.cancelled }) { throw CancellationError() }
+    }
+
     func started(_ process: Process) {
         let stop = state.withLock {
             $0.process = process
@@ -126,9 +130,17 @@ extension CLI {
             "nodes", "bench", "--url", "https://speed.cloudflare.com/__down?bytes=1000000",
             "--bytes", "1000000", "--repeat", "3", "--reuse-engine", "--require-active-first", "--",
         ] + names
-        let response = try await Task.detached {
-            try runSync(arguments, as: Results.self, started: run.started)
-        }.value
+        let response = try await withTaskCancellationHandler {
+            try await Self.waitForCommand {
+                try run.checkCancellation()
+                let output = Result { try runSync(arguments, as: Results.self, started: run.started) }
+                try run.checkCancellation()
+                return try output.get()
+            }
+        } onCancel: {
+            run.cancel()
+        }
+        try Task.checkCancellation()
         guard response.reuseEngine, response.results.map(\.node) == names,
               response.results.allSatisfy({ result in
                   result.samples.count == 3 && result.samples.allSatisfy { $0.ok != nil }

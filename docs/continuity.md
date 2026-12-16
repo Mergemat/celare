@@ -33,7 +33,7 @@ that proxy everything without rules still need to open a new tunnel first.
 
 To compare downloads without switching, right-click another profile and
 choose **Test Download via Cloudflare → Compare with Current (6 MB)** in
-Celare 0.4.6. Each profile makes three requests through a private engine.
+Celare 0.4.7. Each profile makes three requests through a private engine.
 The test contacts both gateways directly, outside the active VPN. Only
 the test downloads use those engines. Compare how many finished before
 looking at the median rate. **Cancel** stops the comparison.

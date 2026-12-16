@@ -139,30 +139,52 @@ struct DownloadComparisonTests {
         #expect(m.comparison == nil)
     }
 
-    @Test(arguments: [true, false])
-    func cancellationStopsOnlyTheIsolatedTest(sessionChanged: Bool) async throws {
+    @Test func cancellingBeforeLaunchSkipsTheComparison() async throws {
+        let f = try ContinuitySetupTests.Fixture()
+        defer { f.clean() }
+        try f.script("celare", "echo ran > calls")
+        let cli = CLI(binary: f.directory.appendingPathComponent("celare"))
+        let run = ComparisonRun()
+        run.cancel()
+        let pair = DownloadComparison(current: home, candidate: other)
+        await #expect(throws: CancellationError.self) {
+            try await cli.compareDownloads(pair, run: run)
+        }
+        #expect(f.read("calls") == nil)
+    }
+
+    enum Cancellation: CaseIterable { case dismissed, sessionChanged, taskCancelled }
+
+    @Test(arguments: Cancellation.allCases)
+    func cancellationStopsOnlyTheIsolatedTest(_ reason: Cancellation) async throws {
         let f = try ContinuitySetupTests.Fixture()
         defer { f.clean() }
         try f.script("celare", """
             printf '%s\\n' "$1" >> calls
-            trap 'touch stopped; exit 1' TERM
-            touch started
+            trap ': > stopped; exit 1' TERM
+            : > started
             n=0
-            while [ "$n" -lt 400 ]; do sleep 0.01; n=$((n+1)); done
+            while [ "$n" -lt 40 ]; do sleep 0.1; n=$((n+1)); done
             """)
         let m = model(f)
         let run = Task { await m.compareDownloads(with: other) }
         for _ in 0..<200 where f.read("started") == nil {
             try await Task.sleep(for: .milliseconds(10))
         }
-        #expect(f.read("started") != nil)
-        #expect(m.comparison != nil && m.downloading == other.name)
-        #expect(m.pauseProfileSelection)
+        // A delayed test task must never run a second command after its
+        // original fixture expired. The isolation checks require a live job.
+        try #require(f.read("started") != nil)
+        try #require(m.comparison != nil && m.downloading == other.name)
+        try #require(m.pauseProfileSelection)
         await m.choose(other.name)
         await m.connect(other.name)
         await m.compareDownloads(with: other)
         await m.measureIfStale()
-        if sessionChanged { m.tunnel = nil } else { m.comparison = nil }
+        switch reason {
+        case .dismissed: m.comparison = nil
+        case .sessionChanged: m.tunnel = nil
+        case .taskCancelled: run.cancel()
+        }
         await run.value
         #expect(f.read("stopped") != nil)
         #expect(f.read("calls") == "nodes\n")
