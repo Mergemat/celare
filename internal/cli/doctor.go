@@ -123,7 +123,7 @@ func (a *app) doctorCmd() *cobra.Command {
 				add("network", "ok", fmt.Sprintf("celare's traffic leaves by %s", up.Interface), "")
 				if n.Protocol == node.Continuity {
 					e.Node = n
-					core, err := a.openProbe(cfg, e, up.Interface)
+					core, err := a.openProbeContext(cmd.Context(), cfg, e, up.Interface)
 					if err != nil {
 						add("upstream", "fail", err.Error(), "verify the packet core, gateway policy and device certificates")
 					} else {

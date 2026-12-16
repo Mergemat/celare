@@ -211,6 +211,11 @@ func TestPreparedPairTracksRenewals(t *testing.T) {
 }
 
 func TestPreparedStartupCancellation(t *testing.T) {
+	t.Run("prepare", func(t *testing.T) { checkStartupCancellation(t, false) })
+	t.Run("probe", func(t *testing.T) { checkStartupCancellation(t, true) })
+}
+
+func checkStartupCancellation(t *testing.T, isolated bool) {
 	dir := t.TempDir()
 	binary := filepath.Join(dir, "slow-core")
 	// Block on the control pipe to model a silent gateway, without any
@@ -225,6 +230,15 @@ func TestPreparedStartupCancellation(t *testing.T) {
 	plan := PacketPlan{Node: n, Interface: "en0", Tun: "utun0", routing: []byte("policy")}
 	done := make(chan error, 1)
 	go func() {
+		if isolated {
+			plan.routing = nil
+			probe, err := openPacketProbeContext(ctx, plan, dir, binary, nil)
+			if probe != nil {
+				probe.Close()
+			}
+			done <- err
+			return
+		}
 		p, err := prepareRoutedPacket(ctx, plan, binary, dir, nil, nil, func([]byte, *os.File, int) (Engine, error) {
 			return nil, errors.New("router started before authentication")
 		})

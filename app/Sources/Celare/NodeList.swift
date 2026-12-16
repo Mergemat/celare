@@ -111,14 +111,21 @@ struct NodeRow: View {
             Button(chosen && connected ? "Reconnect" : "Connect") { Task { await model.connect(node.name) } }
                 .disabled(model.tunnel?.pending != nil)
             if model.canTry(node) {
-                Button("Try for 1 Minute") { Task { await model.tryNode(node) } }
+                Button("Switch for 1 Minute…") { model.prepareTrial(node) }
             }
-            Button("Measure") { Task { await model.testNodes([node.name]) } }
-                .disabled(testing)
-            Button("Test Download via Cloudflare (3 MB)") { Task { await model.testDownload(node) } }
-                .disabled(model.downloading != nil)
+            Button("Measure Response Time") { Task { await model.testNodes([node.name]) } }
+                .disabled(testing || model.downloading != nil)
+            Menu("Test Download via Cloudflare") {
+                Button("This Profile (3 MB)") { Task { await model.testDownload(node) } }
+                if model.comparisonPair(for: node) != nil {
+                    Button("Compare with Current (6 MB)") {
+                        Task { await model.compareDownloads(with: node) }
+                    }
+                }
+            }
+            .disabled(model.downloading != nil || !model.testingNodes.isEmpty)
             if let download = model.downloads[node] {
-                Text("Last download · \(download.summary)")
+                Text(download.lastTest)
             }
             Divider()
             Button("Copy Name") { copy(node.name) }
@@ -146,10 +153,10 @@ struct NodeRow: View {
         }
     }
 
-    /// The protocol is in the tooltip; this column is for speed.
+    /// The protocol is in the tooltip; this column shows response time.
     @ViewBuilder
     private var trailing: some View {
-        if model.downloading == node.name {
+        if model.downloading == node.name && model.comparison == nil {
             Text("Testing…").font(.mono).foregroundStyle(.secondary)
         } else if let result {
             Text(result.label)
@@ -165,7 +172,7 @@ struct NodeRow: View {
     private func tooltip(pairing: String?) -> String {
         var lines = [node.name, node.summary, "\(node.address):\(node.port)"]
         if result?.ok == true {
-            lines.append("Time to the first response through a new connection, including setup")
+            lines.append("Time to the first HTTPS response on a new connection")
         }
         if let pairing {
             lines.append(pairing)
@@ -179,7 +186,8 @@ struct NodeRow: View {
             lines.append("Other nodes keep their saved settings.")
         }
         if let download = model.downloads[node] {
-            lines.append("Last download · \(download.summary)")
+            lines.append(download.lastTest)
+            lines.append("Median of successful requests, excluding engine startup")
             if let error = download.samples.compactMap(\.error).first { lines.append(error) }
         }
         if let error = result?.error, result?.ok == false { lines.append("Last test: \(error)") }

@@ -5,6 +5,7 @@ struct ContinuityHistory: Decodable, Sendable, Hashable {
     struct TCP: Decodable, Sendable, Hashable {
         let flows, failed, stalls: UInt64
         let retries: UInt64?
+        let speedChecks, speedWins, frameHedges, hedgeWins: UInt64?
     }
 
     struct UDP: Decodable, Sendable, Hashable {
@@ -33,6 +34,18 @@ struct ContinuityHistory: Decodable, Sendable, Hashable {
             lines.append("TCP · \(tcp.failed) of \(tcp.flows) failed · \(count(tcp.stalls, "stall"))")
             if let retries = tcp.retries, retries > 0 {
                 lines.append("TCP retries · \(retries)")
+            }
+            let reads = tcp.frameHedges ?? 0, checks = tcp.speedChecks ?? 0
+            if reads > 0 {
+                var line = "TCP parallel reads · \(reads) attempted"
+                if let wins = tcp.hedgeWins, wins > 0 { line += " · \(wins) took over" }
+                lines.append(line)
+            }
+            if checks > 0 {
+                var line = "TCP speed checks · \(checks) attempted"
+                if let wins = tcp.speedWins, wins > 0 { line += " · \(wins) chose a faster transport" }
+                lines.append(line)
+                if reads > 0 { lines.append("A speed check can also count as a parallel read.") }
             }
         }
         if udp.attempts > 0 {

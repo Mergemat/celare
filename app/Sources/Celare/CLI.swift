@@ -34,7 +34,8 @@ struct CLI: Sendable {
         try await Task.detached { try runSync(args, as: T.self) }.value
     }
 
-    func runSync<T: Decodable>(_ args: [String], as: T.Type = T.self) throws -> T {
+    func runSync<T: Decodable>(_ args: [String], as: T.Type = T.self,
+                                started: ((Process) -> Void)? = nil) throws -> T {
         let process = Process()
         process.executableURL = binary
         var arguments = args
@@ -48,6 +49,7 @@ struct CLI: Sendable {
         } catch {
             throw Failure(code: "cli_missing", message: "Can't run \(binary.path)", hint: "Reinstall Celare.")
         }
+        started?(process)
         let data = out.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
         let envelope: Envelope<T>

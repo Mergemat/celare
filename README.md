@@ -44,7 +44,9 @@ keep your blocks and direct routes.
 
 ## Compare nodes
 
-Right-click a node and select **Test Download via Cloudflare (3 MB)** for three 1 MB transfers. The result stays in the context menu and tooltip for this session. This runs only on request.
+While connected, right-click another profile and choose **Test Download via Cloudflare → Compare with Current (6 MB)**. Celare makes three 1 MB requests per profile. Your active VPN stays connected. Choose **This Profile (3 MB)** to test just one.
+
+Read the completed count first, then compare the median Mbps. A faster profile that finishes one download out of three may be a worse choice. The numbers beside profile names in the main list measure response time.
 
 For a custom test, use a fixed-size HTTPS file you trust. Each round opens a fresh connection per node, one at a time. The first node rotates each round. A download counts only for HTTP 200 with exactly the requested byte count and no compression or redirect.
 
@@ -52,14 +54,16 @@ For a custom test, use a fixed-size HTTPS file you trust. Each round opens a fre
 celare nodes bench main/Tokyo main/Osaka --url 'https://speed.cloudflare.com/__down?bytes=1000000' --bytes 1000000 --repeat 5 --timeout 10s --json
 ```
 
-This example downloads about 10 MB. Compare the completion count first. Median Mbit/s includes connection setup and successful downloads only. The JSON output includes individual attempts. The active tunnel stays up.
+This example downloads about 10 MB. The median includes HTTPS setup and successful transfers, excluding engine startup. JSON shows every attempt. The active tunnel stays up.
 
 By default Celare starts a private engine for each attempt. Add
 `--reuse-engine` to keep one engine per node for all rounds (up to 16
 nodes). Each HTTPS download still opens a fresh origin connection.
-Transports can reuse links to the gateway. The first sample includes
-any initial handshakes. An external local relay has its own connection
-pool in either mode. Restart the test after changing networks.
+The menu comparison uses this option and `--require-active-first`. The
+first saved profile must match the running VPN. A change of session or
+interface stops the comparison. Restart the test if you move to another
+Wi-Fi network on the same interface. A single-profile test uses a fresh
+engine for each request. An external relay can reuse connections in either mode.
 
 In JSON, `headersMs` measures time to HTTP response headers and
 `latencyMs` covers the entire attempt, including any partial body.
@@ -71,7 +75,9 @@ Import an Xray CONNECT-IP server using Celare's share link format, for example `
 
 ## For agents
 
-Any change can be provisional: `celare connect <node> --confirm 60s` reverts by itself unless `celare confirm <id>` runs in time, so an agent can switch servers without cutting off its own connection. Every command takes `--json`. Give your agent the skill:
+Use `celare nodes bench` before switching. A switch can interrupt an agent’s connection. With `celare connect <node> --confirm 60s`, the service tries to restore the previous VPN unless `celare confirm <id>` runs in time. If it cannot restore the VPN, you may be offline or on a direct connection. Every command accepts `--json`.
+
+Install the agent skill with
 
 ```sh
 mkdir -p ~/.claude/skills/celare && celare skill > ~/.claude/skills/celare/SKILL.md

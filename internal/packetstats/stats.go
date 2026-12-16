@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"math"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -34,6 +35,8 @@ type TCP struct {
 	SlowSwitches     uint64 `json:"slowSwitches"`
 	SpeedChecks      uint64 `json:"speedChecks,omitempty"`
 	SpeedWins        uint64 `json:"speedWins,omitempty"`
+	FrameHedges      uint64 `json:"frameHedges,omitempty"`
+	HedgeWins        uint64 `json:"hedgeWins,omitempty"`
 	MaxFrameReadMs   uint64 `json:"maxFrameReadMs"`
 	MaxLocalWriteMs  uint64 `json:"maxLocalWriteMs"`
 	MaxCreditQueueMs uint64 `json:"maxCreditQueueMs"`
@@ -93,6 +96,8 @@ type report struct {
 	SlowSwitches        uint64  `json:"slowSwitches"`
 	SpeedChecks         uint64  `json:"speedChecks"`
 	SpeedWins           uint64  `json:"speedWins"`
+	FrameHedges         uint64  `json:"frameHedges"`
+	HedgeWins           uint64  `json:"hedgeWins"`
 	MaxFrameReadMs      uint64  `json:"maxFrameReadMs"`
 	MaxLocalWriteMs     uint64  `json:"maxLocalWriteMs"`
 	MaxCreditQueueMs    uint64  `json:"maxCreditQueueMs"`
@@ -122,6 +127,11 @@ type report struct {
 const (
 	window  = 10 * time.Minute
 	maxLine = 4096
+
+	// Exchange requires a positive byte cursor, then 224 KiB between
+	// recovery reads. One extra speed comparison can also request data.
+	// Even 256 reports at this limit fit in the aggregate counters.
+	maxFrameHedges = 2 + (math.MaxUint64-1)/(224<<10)
 )
 
 type entry struct {
@@ -288,11 +298,17 @@ func (h *History) snapshot(now time.Time) *Summary {
 			t.FrameTimeouts += r.FrameTimeouts
 			t.ReplayTimeouts += r.ReplayTimeouts
 			t.SlowSwitches += r.SlowSwitches
-			// The core makes at most one comparison per download.
-			// Count its decision even if the flow failed later.
-			if r.SpeedChecks == 1 && r.SpeedWins <= 1 {
-				t.SpeedChecks++
+			// A short receipt can time out and be retried once. Only
+			// one speed check can request data and take over the read.
+			if r.SpeedChecks >= 1 && r.SpeedChecks <= 2 && r.SpeedWins <= 1 {
+				t.SpeedChecks += r.SpeedChecks
 				t.SpeedWins += r.SpeedWins
+			}
+			// Count independently for older reports. A flow can have
+			// many wins but lose at most one recovery and one speed read.
+			if r.FrameHedges <= maxFrameHedges && r.HedgeWins <= r.FrameHedges && r.FrameHedges-r.HedgeWins <= 2 {
+				t.FrameHedges += r.FrameHedges
+				t.HedgeWins += r.HedgeWins
 			}
 			t.MaxFrameReadMs = max(t.MaxFrameReadMs, r.MaxFrameReadMs)
 			t.MaxLocalWriteMs = max(t.MaxLocalWriteMs, r.MaxLocalWriteMs)

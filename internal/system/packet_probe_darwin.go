@@ -45,6 +45,15 @@ type PacketProbe struct {
 }
 
 func OpenPacketProbe(spec daemon.Spec, iface, dir string) (*PacketProbe, error) {
+	return OpenPacketProbeContext(context.Background(), spec, iface, dir)
+}
+
+// OpenPacketProbeContext lets the owner cancel while an isolated core starts.
+// After readiness the caller owns the probe and must still close it.
+func OpenPacketProbeContext(ctx context.Context, spec daemon.Spec, iface, dir string) (*PacketProbe, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if os.Geteuid() == 0 {
 		return nil, errors.New("run the continuity probe as the device owner")
 	}
@@ -55,9 +64,14 @@ func OpenPacketProbe(spec daemon.Spec, iface, dir string) (*PacketProbe, error) 
 	if err := checkContinuityIdentity(dir, plan.Node, uint32(os.Geteuid()), time.Now()); err != nil {
 		return nil, err
 	}
-	return openPacketProbe(plan, dir, corePath, nil)
+	return openPacketProbeContext(ctx, plan, dir, corePath, nil)
 }
+
 func openPacketProbe(plan PacketPlan, dir, binary string, diagnostics io.Writer) (*PacketProbe, error) {
+	return openPacketProbeContext(context.Background(), plan, dir, binary, diagnostics)
+}
+
+func openPacketProbeContext(startup context.Context, plan PacketPlan, dir, binary string, diagnostics io.Writer) (*PacketProbe, error) {
 	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_DGRAM, 0)
 	if err != nil {
 		return nil, err
@@ -72,7 +86,7 @@ func openPacketProbe(plan PacketPlan, dir, binary string, diagnostics io.Writer)
 	}
 	child := os.NewFile(uintptr(fds[0]), "packet-child")
 	wire := os.NewFile(uintptr(fds[1]), "packet-host")
-	core, err := startPacket(plan, child, binary, dir, nil, diagnostics)
+	core, err := startPacketContext(startup, plan, child, binary, dir, nil, diagnostics)
 	if err != nil {
 		wire.Close()
 		return nil, err

@@ -35,7 +35,16 @@ enum Removal: Equatable {
 final class AppModel {
     let cli: CLI
 
-    var tunnel: Tunnel?
+    var tunnel: Tunnel? {
+        didSet {
+            if tunnel?.node != oldValue?.node || tunnel?.since != oldValue?.since ||
+                tunnel?.system?.interface != oldValue?.system?.interface || tunnel?.system?.tun != oldValue?.system?.tun ||
+                tunnel?.isUp != true || tunnel?.pending != nil {
+                comparison = nil
+                trialCandidate = nil
+            }
+        }
+    }
     var nodes: [NodeView] = []
     var subscriptions: [Subscription] = []
     var nodesLoaded = false
@@ -43,6 +52,19 @@ final class AppModel {
     var latency: [String: TestResult] = [:]
     var testingNodes: Set<String> = []
     var downloading: String?
+    @ObservationIgnored private var comparisonRun: ComparisonRun?
+    var comparison: DownloadComparison? {
+        didSet {
+            if comparison == nil, oldValue != nil, oldValue?.results == nil { comparisonRun?.cancel() }
+        }
+    }
+    var trialCandidate: NodeView?
+
+    /// Picking a row normally switches immediately. During confirmation it
+    /// would bypass the rollback timer. During comparison it would end a test.
+    var pauseProfileSelection: Bool {
+        trialCandidate != nil || (comparison != nil && comparison?.results == nil)
+    }
     var downloads: [NodeView: DownloadResult] = [:]
     private var measuredAt: [NodeView: Date] = [:]
     static let staleAfter: TimeInterval = 600
@@ -99,7 +121,7 @@ final class AppModel {
     /// The quickest eligible node that answered the last test.
     var fastest: TestResult? {
         nodes.compactMap { node -> TestResult? in
-            guard node.fullTunnel != true, let result = latency[node.name], result.node == node.name, result.ok else { return nil }
+            guard node.fullTunnel != true, let result = latency[node.name], result.node == node.name, result.ok, result.latencyMs != nil else { return nil }
             return result
         }.min { ($0.latencyMs ?? .max) < ($1.latencyMs ?? .max) }
     }
@@ -137,7 +159,7 @@ final class AppModel {
     private func bySpeed(_ nodes: [NodeView]) -> [NodeView] {
         func rank(_ node: NodeView) -> Int {
             guard let r = latency[node.name] else { return .max - 1 }
-            return r.ok ? (r.latencyMs ?? 0) : .max
+            return r.ok ? (r.latencyMs ?? .max - 1) : .max
         }
         return nodes.enumerated().sorted { a, b in
             let (ra, rb) = (rank(a.element), rank(b.element))
@@ -204,6 +226,8 @@ final class AppModel {
         } catch { refreshed = false }
         subscriptions = (try? await cli.run(["subs", "list"], as: [Subscription].self)) ?? []
         let saved = Set(nodes)
+        if let comparison, !comparison.nodes.allSatisfy(saved.contains) { self.comparison = nil }
+        if let trialCandidate, !saved.contains(trialCandidate) { self.trialCandidate = nil }
         downloads = downloads.filter { saved.contains($0.key) }
         measuredAt = measuredAt.filter { saved.contains($0.key) }
         let measured = Set(measuredAt.keys.map(\.name))
@@ -288,7 +312,7 @@ final class AppModel {
 
     /// A manual pick also takes over a pending Connect request.
     func choose(_ node: String) async {
-        guard busy == nil, tunnel?.pending == nil, nodes.contains(where: { $0.name == node }) else { return }
+        guard !pauseProfileSelection, busy == nil, tunnel?.pending == nil, nodes.contains(where: { $0.name == node }) else { return }
         chosen = node
         guard waitingForNode || tunnel?.isRecovering == true || (tunnel?.hasSession == true && tunnel?.node != node) else { return }
         await connect(node)
@@ -297,7 +321,7 @@ final class AppModel {
     /// Without a previous choice or a measured result, use the first
     /// successful probe, including one already running in the background.
     func connect(_ node: String? = nil) async {
-        guard busy == nil, tunnel?.pending == nil, !nodes.isEmpty else { return }
+        guard !pauseProfileSelection, busy == nil, tunnel?.pending == nil, !nodes.isEmpty else { return }
         guard let target = node ?? connectTarget else {
             guard !needsNodeChoice else { return }
             waitingForNode = true
@@ -317,9 +341,22 @@ final class AppModel {
         return candidate.fullTunnel != true && nodes.contains(candidate)
     }
 
+    func prepareTrial(_ candidate: NodeView) {
+        guard !pauseProfileSelection, canTry(candidate) else { return }
+        comparison = nil
+        removal = nil
+        trialCandidate = candidate
+    }
+
+    func startTrial(_ candidate: NodeView) async {
+        guard trialCandidate == candidate else { return }
+        trialCandidate = nil
+        await tryNode(candidate)
+    }
+
     func tryNode(_ candidate: NodeView) async {
         // The service rechecks the source and the resolved routing mode under its lock.
-        guard canTry(candidate), let original = tunnel?.node else { return }
+        guard !pauseProfileSelection, canTry(candidate), let original = tunnel?.node else { return }
         await startConnection(candidate.name, tryingFrom: original)
     }
 
@@ -353,7 +390,7 @@ final class AppModel {
     /// Probes authenticate on the physical uplink. Opening the menu should
     /// never reveal this device to an inactive server.
     func measureIfStale(now: Date = .now) async {
-        guard phase == .ready, connecting == nil, let tunnel, tunnel.isUp, tunnel.pending == nil,
+        guard phase == .ready, connecting == nil, downloading == nil, let tunnel, tunnel.isUp, tunnel.pending == nil,
               let active = nodes.first(where: { $0.name == tunnel.node }) else { return }
         if let last = measuredAt[active], now.timeIntervalSince(last) < Self.staleAfter { return }
         guard busy == nil, testingNodes.insert(active.name).inserted else { return }
@@ -374,7 +411,7 @@ final class AppModel {
     /// Each row owns its pending state. A second request can refresh rows
     /// that have finished without duplicating the probes still in flight.
     func testNodes(_ only: [String]? = nil) async {
-        guard busy == nil, !nodes.isEmpty else { return }
+        guard busy == nil, !nodes.isEmpty, downloading == nil || waitingForNode else { return }
         let requested = only.map { Set($0) }
         var tests: [Task<Void, Never>] = []
         for node in nodes {
@@ -385,9 +422,53 @@ final class AppModel {
         for test in tests { await test.value }
     }
 
+    func comparisonPair(for candidate: NodeView) -> DownloadComparison? {
+        guard phase == .ready, busy == nil, connecting == nil, !waitingForNode, !serviceOutdated,
+              let tunnel, tunnel.isUp, tunnel.pending == nil,
+              let current = nodes.first(where: { $0.name == tunnel.node }),
+              current.name != candidate.name, nodes.contains(candidate) else { return nil }
+        return DownloadComparison(current: current, candidate: candidate)
+    }
+
+    /// Measure two saved profiles without calling connect, confirm or revert.
+    /// Drop late results if the session, either profile, or the UI changed.
+    func compareDownloads(with candidate: NodeView) async {
+        guard !pauseProfileSelection, downloading == nil, testingNodes.isEmpty,
+              let pair = comparisonPair(for: candidate) else { return }
+        error = nil
+        let run = ComparisonRun()
+        comparisonRun = run
+        downloading = candidate.name
+        comparison = pair
+        trialCandidate = nil
+        defer {
+            comparisonRun = nil
+            downloading = nil
+        }
+        do {
+            let results = try await cli.compareDownloads(pair, run: run)
+            guard comparison?.nodes == pair.nodes,
+                  comparisonPair(for: candidate)?.nodes == pair.nodes else {
+                comparison = nil
+                return
+            }
+            for (node, result) in zip(pair.nodes, results) { downloads[node] = result }
+            comparison?.results = results
+        } catch {
+            guard comparison != nil else { return }
+            comparison = nil
+            if let failure = error as? CLI.Failure {
+                self.error = failure
+            } else {
+                say("Download comparison failed")
+            }
+        }
+    }
+
     /// Runs only on request. A failed download must not change the active tunnel.
     func testDownload(_ node: NodeView) async {
-        guard downloading == nil, nodes.contains(node) else { return }
+        guard downloading == nil, testingNodes.isEmpty, nodes.contains(node) else { return }
+        comparison = nil
         downloading = node.name
         defer { downloading = nil }
         do {

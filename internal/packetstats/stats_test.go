@@ -3,6 +3,7 @@ package packetstats
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"strings"
 	"sync"
@@ -90,6 +91,10 @@ func TestSpeedChecks(t *testing.T) {
 	for _, raw := range []string{
 		`{"ok":true,"durationMs":2,"speedChecks":1,"speedWins":0}`,
 		`{"ok":false,"durationMs":3,"speedChecks":1,"speedWins":1,"host":"private"}`,
+		`{"ok":true,"durationMs":3,"speedChecks":2,"speedWins":0}`,
+		`{"ok":true,"durationMs":4,"speedChecks":2,"speedWins":1,"frameHedges":1,"hedgeWins":1}`,
+		`{"ok":true,"durationMs":4,"speedChecks":2,"speedWins":2}`,
+		`{"ok":true,"durationMs":4,"speedChecks":3,"speedWins":1}`,
 		`{"ok":true,"durationMs":4,"slowSwitches":1,"hedgeWins":1}`,
 		`{"ok":true,"durationMs":4,"speedWins":1}`,
 		`{"ok":true,"durationMs":4,"speedChecks":1,"speedWins":4}`,
@@ -100,16 +105,61 @@ func TestSpeedChecks(t *testing.T) {
 		h.record([]byte(raw), now)
 	}
 	s := h.snapshot(now)
-	if s == nil || s.TCP.Flows != 6 || s.TCP.SpeedChecks != 2 || s.TCP.SpeedWins != 1 || s.UDP.Attempts != 1 {
+	if s == nil || s.TCP.Flows != 10 || s.TCP.SpeedChecks != 6 || s.TCP.SpeedWins != 2 ||
+		s.TCP.FrameHedges != 1 || s.TCP.HedgeWins != 1 || s.UDP.Attempts != 1 {
 		t.Fatalf("unexpected comparison counts: %+v", s)
 	}
 	b, err := json.Marshal(s)
-	if err != nil || !bytes.Contains(b, []byte(`"speedChecks":2`)) || !bytes.Contains(b, []byte(`"speedWins":1`)) ||
+	if err != nil || !bytes.Contains(b, []byte(`"speedChecks":6`)) || !bytes.Contains(b, []byte(`"speedWins":2`)) ||
 		bytes.Contains(b, []byte("private")) || bytes.Contains(b, []byte("host")) {
 		t.Fatal("unexpected speed summary fields", err)
 	}
 	if h.snapshot(now.Add(window+time.Second)) != nil {
 		t.Fatal("comparison outlived the local window")
+	}
+}
+
+func TestFrameHedges(t *testing.T) {
+	var h History
+	now := time.Now()
+	for _, raw := range []string{
+		`{"ok":true,"durationMs":3,"frameHedges":1}`,
+		`{"ok":true,"durationMs":3,"frameHedges":2,"hedgeWins":0,"speedChecks":1}`,
+		`{"ok":false,"durationMs":4,"frameHedges":7,"hedgeWins":6,"address":"private"}`,
+		`{"ok":true,"durationMs":4,"frameHedges":3,"hedgeWins":3,"speedChecks":2,"speedWins":1}`,
+		`{"ok":true,"durationMs":4,"frameHedges":1,"hedgeWins":2,"speedChecks":1}`,
+		`{"ok":true,"durationMs":4,"frameHedges":4,"hedgeWins":1}`,
+		`{"ok":true,"durationMs":4,"frameHedges":18446744073709551615,"hedgeWins":18446744073709551615}`,
+		`{"udp":true,"established":true,"durationMs":4,"frameHedges":1,"hedgeWins":1}`,
+		`{"ok":true,"durationMs":4,"frameHedges":"private"}`,
+		`{"ok":true,"durationMs":4,"hedgeWins":-1}`,
+	} {
+		h.record([]byte(raw), now)
+	}
+	s := h.snapshot(now)
+	if s == nil || s.TCP != (TCP{
+		Flows: 7, Failed: 1, MaxDurationMs: 4, SpeedChecks: 4, SpeedWins: 1, FrameHedges: 13, HedgeWins: 9,
+	}) || s.UDP.Attempts != 1 {
+		t.Fatalf("unexpected parallel read summary: %+v", s)
+	}
+	b, err := json.Marshal(s)
+	if err != nil || !bytes.Contains(b, []byte(`"frameHedges":13`)) || !bytes.Contains(b, []byte(`"hedgeWins":9`)) ||
+		bytes.Contains(b, []byte("private")) || bytes.Contains(b, []byte("address")) {
+		t.Fatal("unexpected parallel read fields", err)
+	}
+	if h.snapshot(now.Add(window)) != nil {
+		t.Fatal("parallel reads outlived the local window")
+	}
+}
+
+func TestFrameHedgeLimit(t *testing.T) {
+	var h History
+	now := time.Now()
+	for _, n := range []uint64{maxFrameHedges, maxFrameHedges + 1} {
+		h.record(fmt.Appendf(nil, `{"ok":true,"durationMs":1,"frameHedges":%d,"hedgeWins":%d}`, n, n-1), now)
+	}
+	if s := h.snapshot(now); s == nil || s.TCP.Flows != 2 || s.TCP.FrameHedges != maxFrameHedges || s.TCP.HedgeWins != maxFrameHedges-1 {
+		t.Fatalf("unexpected parallel read limit: %+v", s)
 	}
 }
 

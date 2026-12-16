@@ -137,8 +137,11 @@ func TestContinuityStatus(t *testing.T) {
 	stats := &packetstats.Summary{
 		Incomplete: true,
 		LastReport: time.Now(),
-		TCP:        packetstats.TCP{Flows: 3, LastH2: 1, LastH3: 2, Retries: 4, SamePathRetries: 3, FrameTimeouts: 2, MaxUploadQueueMs: 31, SpeedChecks: 2, SpeedWins: 1},
-		UDP:        packetstats.UDP{Attempts: 4, Established: 3, StreamFlows: 2, StreamH2Flows: 1, RepairFlows: 1, ParityReceived: 8, RepairBytesReceived: 9012, Recovered: 7, UnpairedFragments: 5},
+		TCP: packetstats.TCP{
+			Flows: 3, LastH2: 1, LastH3: 2, Retries: 4, SamePathRetries: 3, FrameTimeouts: 2, MaxUploadQueueMs: 31,
+			SpeedChecks: 2, SpeedWins: 1, FrameHedges: 3, HedgeWins: 2,
+		},
+		UDP: packetstats.UDP{Attempts: 4, Established: 3, StreamFlows: 2, StreamH2Flows: 1, RepairFlows: 1, ParityReceived: 8, RepairBytesReceived: 9012, Recovered: 7, UnpairedFragments: 5},
 	}
 	h := newHarnessWithDaemon(t, "", &api.SystemInfo{Continuity: stats})
 	code, env := h.runJSON("status")
@@ -152,7 +155,8 @@ func TestContinuityStatus(t *testing.T) {
 	code, out, _ := h.run("status")
 	for _, want := range []string{
 		"down ·", "partial sample", "1 H2 / 2 H3", "4 retries (3 same path)", "2 frame timeouts", "max upload budget wait 31 ms",
-		"faster transport used in 1/2 download checks",
+		"parallel reads · 3 attempted · 2 took over", "download speed checks · 2 attempted · 1 chose a faster transport",
+		"A speed check can also count as a parallel read.",
 		"3/4 established", "2 stream flows (1 used H2)", "8 parity frames", "9012 repair bytes", "7 recovered", "5 unpaired fragments",
 	} {
 		if code != 0 || !strings.Contains(out, want) {
@@ -166,9 +170,42 @@ func TestStatusWithoutDownloadChecks(t *testing.T) {
 	h := newHarnessWithDaemon(t, "", &api.SystemInfo{Continuity: stats})
 	for _, flags := range [][]string{{"status"}, {"status", "--history"}, {"status", "--json"}} {
 		code, out, _ := h.run(flags...)
-		if code != 0 || strings.Contains(out, "download checks") || strings.Contains(out, "speedChecks") || strings.Contains(out, "speedWins") {
-			t.Errorf("unexpected download comparison on %v: %q", flags, out)
+		for _, field := range []string{"speed check", "parallel read", "speedChecks", "speedWins", "frameHedges", "hedgeWins"} {
+			if code != 0 || strings.Contains(out, field) {
+				t.Errorf("unexpected download comparison on %v: %q", flags, out)
+			}
 		}
+	}
+}
+
+func TestContinuityReadAndSpeedCountersAreIndependent(t *testing.T) {
+	for _, tc := range []struct {
+		tcp    packetstats.TCP
+		want   string
+		absent string
+	}{
+		{packetstats.TCP{Flows: 1, SpeedChecks: 2}, "download speed checks · 2 attempted", "parallel read"},
+		{packetstats.TCP{Flows: 1, FrameHedges: 1, HedgeWins: 1}, "parallel reads · 1 attempted · 1 took over", "speed check"},
+		{packetstats.TCP{Flows: 1, FrameHedges: 1}, "parallel reads · 1 attempted", "speed check"},
+	} {
+		h := newHarnessWithDaemon(t, "", &api.SystemInfo{Continuity: &packetstats.Summary{TCP: tc.tcp}})
+		code, out, _ := h.run("status")
+		if code != 0 || !strings.Contains(out, tc.want) || strings.Contains(out, tc.absent) ||
+			strings.Contains(out, "0 took over") || strings.Contains(out, "0 chose") {
+			t.Errorf("unexpected parallel read or comparison output: %q", out)
+		}
+		code, out, _ = h.run("status", "--json")
+		if code != 0 || strings.Contains(out, `"hedgeWins":0`) || strings.Contains(out, `"speedWins":0`) {
+			t.Errorf("unexpected zero values in JSON: %q", out)
+		}
+	}
+}
+
+func TestProbeHelpDescribesSystemRoutes(t *testing.T) {
+	h := newHarness(t)
+	code, out, _ := h.run("connect", "--help")
+	if code != 0 || !strings.Contains(out, "system routing rules") || !strings.Contains(out, "may go direct") {
+		t.Fatalf("missing system routing caveat in --probe help: %q", out)
 	}
 }
 
@@ -736,5 +773,26 @@ func TestPlannedConnectionPreservesSafetyChecks(t *testing.T) {
 	env = envelope{}
 	if code != 0 || json.Unmarshal([]byte(raw), &env) != nil || len(env.Next) != 0 || strings.Contains(raw, "secret") || strings.Contains(raw, "private") {
 		t.Fatal("the plan exposed or dropped a safeguard")
+	}
+}
+
+func TestComparisonRequiresTheOriginalProfile(t *testing.T) {
+	h := newHarnessWithDaemon(t, "test", &api.SystemInfo{Tun: "utun7", Interface: "lo0"})
+	reject := func(first string) {
+		t.Helper()
+		code, env := h.runJSON("nodes", "bench", first, "main/Osaka", "--require-active-first", "--reuse-engine", "--url", "https://example.invalid/", "--bytes", "500")
+		if code == 0 || env.Error == nil || env.Error.Code != "active_profile_changed" {
+			t.Fatalf("unsafe comparison: %d %+v", code, env)
+		}
+	}
+	reject("tokyo")
+	if code, env := h.runJSON("connect", "tokyo"); code != 0 {
+		t.Fatalf("connect: %+v", env.Error)
+	}
+	reject("main/Osaka")
+	write(t, filepath.Join(h.dir, "config.toml"), strings.Replace(baseConfig, "203.0.113.10", "203.0.113.11", 1))
+	reject("tokyo")
+	if h.tun.running != "tokyo" {
+		t.Fatal("active tunnel changed")
 	}
 }

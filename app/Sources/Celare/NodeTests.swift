@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 extension CLI {
     // All measurement requests share the same limit. Waiting for a child
@@ -41,15 +42,27 @@ struct DownloadResult: Decodable, Sendable {
     let success: Int
     let medianMbps: Double
     let samples: [Sample]
+    var comparisonRun: Bool? = nil
+
+    var lastTest: String {
+        let title = comparisonRun == true ? "Last comparison" : "Last download"
+        return "\(title) · \(summary)"
+    }
 
     struct Sample: Decodable, Sendable {
         let error: String?
+        var ok: Bool? = nil
+    }
+
+    var rate: String {
+        guard success > 0 else { return "Failed" }
+        return "\(medianMbps.formatted(.number.precision(.fractionLength(1)))) Mbps"
     }
 
     var summary: String {
         let count = "\(success)/\(samples.count)"
         guard success > 0 else { return "\(count) complete" }
-        return "\(medianMbps.formatted(.number.precision(.fractionLength(1)))) Mbps · \(count)"
+        return "\(rate) · \(count)"
     }
 }
 
@@ -64,5 +77,71 @@ extension CLI {
             throw Failure(code: "empty", message: "No download result for \(name)", hint: nil)
         }
         return result
+    }
+}
+
+/// A comparison belongs to one pair of saved profile revisions. The
+/// current engine and any saved routing rules stay in place.
+struct DownloadComparison: Sendable {
+    let current: NodeView
+    let candidate: NodeView
+    var results: [DownloadResult]?
+
+    var nodes: [NodeView] { [current, candidate] }
+}
+
+/// Cancel only the isolated bench process. A click may race the worker's
+/// launch or arrive before Process.run returns on the background thread.
+final class ComparisonRun: Sendable {
+    private let state = OSAllocatedUnfairLock(initialState: (process: Process?.none, cancelled: false))
+
+    func started(_ process: Process) {
+        let stop = state.withLock {
+            $0.process = process
+            return $0.cancelled
+        }
+        if stop && process.isRunning { process.terminate() }
+    }
+
+    func cancel() {
+        let process = state.withLock {
+            $0.cancelled = true
+            return $0.process
+        }
+        if let process, process.isRunning { process.terminate() }
+    }
+}
+
+extension CLI {
+    func compareDownloads(_ pair: DownloadComparison, run: ComparisonRun) async throws -> [DownloadResult] {
+        struct Results: Decodable, Sendable {
+            let results: [DownloadResult]
+            let reuseEngine: Bool
+        }
+
+        // One process alternates the first profile on successive rounds.
+        // Each profile keeps its own isolated engine for all three requests.
+        let names = pair.nodes.map(\.name)
+        let arguments = [
+            "nodes", "bench", "--url", "https://speed.cloudflare.com/__down?bytes=1000000",
+            "--bytes", "1000000", "--repeat", "3", "--reuse-engine", "--require-active-first", "--",
+        ] + names
+        let response = try await Task.detached {
+            try runSync(arguments, as: Results.self, started: run.started)
+        }.value
+        guard response.reuseEngine, response.results.map(\.node) == names,
+              response.results.allSatisfy({ result in
+                  result.samples.count == 3 && result.samples.allSatisfy { $0.ok != nil }
+                      && result.samples.filter { $0.ok == true }.count == result.success
+                      && result.medianMbps.isFinite
+                      && (result.success == 0 ? result.medianMbps == 0 : result.medianMbps > 0)
+              }) else {
+            throw Failure(code: "invalid_comparison", message: "Unexpected download results", hint: nil)
+        }
+        return response.results.map { result in
+            var result = result
+            result.comparisonRun = true
+            return result
+        }
     }
 }

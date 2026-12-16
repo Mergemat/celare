@@ -31,9 +31,17 @@ keeps your current VPN up while it authenticates the gateway. If the gateway
 cannot be reached, your current VPN stays connected. Full tunnel and profiles
 that proxy everything without rules still need to open a new tunnel first.
 
-Clicking another profile switches immediately. To try a profile that uses your
-rules, right-click it while connected and choose **Try for 1 Minute** in Celare
-0.4.5 or later. A failed HTTPS check triggers rollback. If the check passes,
+To compare downloads without switching, right-click another profile and
+choose **Test Download via Cloudflare → Compare with Current (6 MB)** in
+Celare 0.4.6. Each profile makes three requests through a private engine.
+The test contacts both gateways directly, outside the active VPN. Only
+the test downloads use those engines. Compare how many finished before
+looking at the median rate. **Cancel** stops the comparison.
+
+Clicking a profile switches immediately and can interrupt open connections.
+For a timed switch, right-click a profile that uses your rules, choose
+**Switch for 1 Minute…** and confirm. In 0.4.5 this action was called
+**Try for 1 Minute**. A failed HTTPS check triggers rollback. If it passes,
 choose **Keep** or **Revert**. Closing the menu leaves the timer running.
 When time runs out, Celare tries to restore your previous connection.
 If it cannot reconnect, it disconnects and leaves the trial unsaved.
@@ -224,7 +232,9 @@ again. Neither event verifies internet access. The history adds no network
 requests or log files.
 
 A trial checks these settings again before **Keep** and on both sides of a
-`--probe` request. Use a final URL that responds without a redirect. An HTTP
+`--probe` request. The probe follows the Mac's routes and DNS settings
+after the change. Your rules can send it directly or block it.
+Use a final URL that responds without a redirect. An HTTP
 response verifies reachability for custom URLs, including a response like 401.
 The built-in check requires HTTP 204. Both the menu and `celare nodes test`
 allow ten seconds for a fresh request, including handshake time. The number
@@ -436,13 +446,24 @@ counts group flows by their last reported HTTP transport. Missing or
 unrecognized paths contribute to neither count. The maximum read, write
 and queue waits are in milliseconds.
 
-When a download slows down, Continuity 0.2.4 can compare the next bytes
-over HTTP/2 and HTTP/3 on the same gateway. `celare status` shows how
-often a faster transport took over. In JSON, `speedChecks` counts
-comparisons and `speedWins` counts those that moved the download.
-Zero counts are omitted. A win describes that moment. The transfer can
-still fail later. These checks keep the same profile and don't start a
-separate speed test.
+**Parallel reads** (`frameHedges`) count extra requests for data while
+the original read is still open. Continuity can try one when a frame
+stalls, a heartbeat is late or delivery slows. `hedgeWins` counts how
+often the extra read took over. It can use the same HTTP transport.
+A read can take over before a retry or stall is recorded.
+
+**Speed checks** (`speedChecks`) count attempts to compare HTTP/2 and
+HTTP/3 on the same gateway. A check can end after sending a receipt for
+bytes already delivered. If that receipt times out, a later slowdown
+can trigger a second check. At most one check per download requests
+data. `speedWins` counts checks that selected a faster transport.
+
+These counts overlap. A speed check that requests data also counts as a
+parallel read, and a speed win counts in both totals for wins. For example,
+one download can report two checks, one parallel read and one win in each
+category. The profile and destination connection stay the same. A win
+describes that moment and the transfer can still fail later. Zero counters
+are omitted. Older versions may omit these counters entirely.
 
 ## Isolated integration test
 

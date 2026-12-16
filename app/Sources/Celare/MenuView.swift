@@ -40,6 +40,11 @@ struct MenuView: View {
                 }
                 .disabled(model.busy != nil)
             }
+            if let candidate = model.trialCandidate {
+                TrialPrompt(model: model, candidate: candidate)
+            } else if let comparison = model.comparison {
+                DownloadComparisonView(pair: comparison) { model.comparison = nil }
+            }
             if let removal = model.removal {
                 RemovalNote(removal: removal, model: model).padding(.top, 10)
             }
@@ -69,6 +74,9 @@ struct MenuView: View {
         // still space at the bottom rather than everything sliding.
         .frame(maxHeight: live ? .infinity : nil, alignment: .top)
         .onAppear { if live { model.start() } }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+            if live { model.comparison = nil }
+        }
         // The window is kept between openings; becoming key is the menu opening.
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { note in
             guard live, let window = fitter.window, note.object as? NSWindow === window else { return }
@@ -467,7 +475,7 @@ struct MenuView: View {
                             result: model.latency[node.name],
                             fastest: fastest == node.name,
                             model: model)
-                        .disabled(model.busy != nil || model.connecting != nil)
+                        .disabled(model.busy != nil || model.connecting != nil || model.pauseProfileSelection)
                 }
             }
         }
@@ -486,9 +494,10 @@ struct MenuView: View {
                         Task { await model.updateSubscriptions() }
                     }
                 }
-                footerIcon("gauge.with.needle", help: "Measure every node") {
+                footerIcon("gauge.with.needle", help: "Measure response times") {
                     Task { await model.testNodes() }
                 }
+                .disabled(model.downloading != nil)
             }
             Text(hint ?? model.notice ?? "")
                 .font(.system(size: 11))
@@ -530,10 +539,13 @@ struct MenuView: View {
                         NSPasteboard.general.setString(model.cli.binary.path, forType: .string)
                         model.say("Copied \(model.cli.binary.path)")
                     }
-                    Toggle("Sort by Speed", isOn: $model.sortBySpeed)
+                    Toggle("Sort by Response Time", isOn: $model.sortBySpeed)
                     Toggle("Open at Login", isOn: $model.opensAtLogin)
                     Divider()
-                    Button("Quit celare") { NSApplication.shared.terminate(nil) }
+                    Button("Quit celare") {
+                        model.comparison = nil
+                        NSApplication.shared.terminate(nil)
+                    }
                 } label: {
                     footerGlyph("ellipsis")
                 }

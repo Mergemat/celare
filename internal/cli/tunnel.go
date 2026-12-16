@@ -144,8 +144,22 @@ func printTunnel(w io.Writer, t api.Tunnel) {
 				fmt.Fprintf(w, " · max upload budget wait %d ms", tcp.MaxUploadQueueMs)
 			}
 			fmt.Fprintln(w)
+			if tcp.FrameHedges > 0 {
+				fmt.Fprintf(w, "      · parallel reads · %d attempted", tcp.FrameHedges)
+				if tcp.HedgeWins > 0 {
+					fmt.Fprintf(w, " · %d took over", tcp.HedgeWins)
+				}
+				fmt.Fprintln(w)
+			}
 			if tcp.SpeedChecks > 0 {
-				fmt.Fprintf(w, "      · faster transport used in %d/%d download checks\n", tcp.SpeedWins, tcp.SpeedChecks)
+				fmt.Fprintf(w, "      · download speed checks · %d attempted", tcp.SpeedChecks)
+				if tcp.SpeedWins > 0 {
+					fmt.Fprintf(w, " · %d chose a faster transport", tcp.SpeedWins)
+				}
+				fmt.Fprintln(w)
+				if tcp.FrameHedges > 0 {
+					fmt.Fprintln(w, "      · A speed check can also count as a parallel read.")
+				}
 			}
 		}
 		if udp := s.UDP; udp.Attempts > 0 {
@@ -201,7 +215,7 @@ type changeFlags struct {
 func (f *changeFlags) register(cmd *cobra.Command, probe bool) {
 	cmd.Flags().StringVar(&f.confirm, "confirm", "", "revert unless `celare confirm <id>` runs within this duration (e.g. 30s)")
 	if probe {
-		cmd.Flags().StringVar(&f.probe, "probe", "", "fetch this URL through the new tunnel; revert at once if it fails")
+		cmd.Flags().StringVar(&f.probe, "probe", "", "check this URL after the change using system routing rules (may go direct) and revert on failure")
 	}
 	cmd.Flags().BoolVar(&f.dryRun, "dry-run", false, "show the planned change without making it")
 }

@@ -107,6 +107,21 @@ enum Snapshot {
             model.nodes = nodes
             model.latency = measured
             model.sortBySpeed = true
+        case "compare", "comparing", "switch-prompt":
+            model.tunnel = tunnel(up: true)
+            model.nodes = nodes
+            model.latency = measured
+            if scenario == "switch-prompt" {
+                model.trialCandidate = nodes[2]
+            } else {
+                let samples = Array(repeating: DownloadResult.Sample(error: nil), count: 3)
+                let results = [
+                    DownloadResult(node: nodes[1].name, success: 3, medianMbps: 28.2, samples: samples),
+                    DownloadResult(node: nodes[2].name, success: 2, medianMbps: 15.6, samples: samples),
+                ]
+                model.comparison = DownloadComparison(current: nodes[1], candidate: nodes[2],
+                                                      results: scenario == "comparing" ? nil : results)
+            }
         case "measuring":
             model.tunnel = tunnel(up: false, last: nil)
             model.nodes = nodes

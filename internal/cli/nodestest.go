@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -99,7 +100,7 @@ It skips the test if the saved profile is no longer the active one.`,
 						return
 					}
 					e.Node = n
-					session, err := a.openProbe(cfg, e, up.Interface)
+					session, err := a.openProbeContext(cmd.Context(), cfg, e, up.Interface)
 					if err != nil {
 						results[i] = testResult{Node: e.Name, Interface: up.Interface, Result: probe.Result{Error: err.Error()}}
 						return
@@ -156,11 +157,14 @@ func pick(es []library.Entry, names []string) ([]library.Entry, error) {
 	return out, nil
 }
 
-func (a *app) openProbe(cfg config.Config, e library.Entry, iface string) (*probe.Session, error) {
+func (a *app) openProbeContext(ctx context.Context, cfg config.Config, e library.Entry, iface string) (*probe.Session, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if e.Node.Protocol != node.Continuity {
 		return probe.Open(e.Node, iface)
 	}
-	p, err := system.OpenPacketProbe(daemon.SpecFor(cfg, e), iface, a.env.ConfigDir)
+	p, err := system.OpenPacketProbeContext(ctx, daemon.SpecFor(cfg, e), iface, a.env.ConfigDir)
 	if err != nil {
 		return nil, err
 	}

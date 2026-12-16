@@ -50,6 +50,33 @@ struct ContinuityHistoryTests {
         #expect(rows.contains("Replies · 0 requested · 0 repeats received"))
     }
 
+    @Test func parallelReadsAndSpeedChecksOverlap() throws {
+        func rows(_ fields: String) throws -> [String] {
+            let tunnel = try status("""
+            {"tcp":{"flows":1,"failed":0,"stalls":0,\(fields)},"udp":{"attempts":0,"established":0,"stalls":0}}
+            """)
+            return try #require(tunnel.system?.continuity?.menuLines)
+        }
+
+        let both = try rows(#""frameHedges":3,"hedgeWins":2,"speedChecks":2,"speedWins":1,"host":"private""#)
+        #expect(both == [
+            "Completed flows · all profiles · last 10 min", "TCP · 0 of 1 failed · 0 stalls",
+            "TCP parallel reads · 3 attempted · 2 took over",
+            "TCP speed checks · 2 attempted · 1 chose a faster transport",
+            "A speed check can also count as a parallel read.",
+        ])
+        let receiptOnly = try rows(#""speedChecks":2"#)
+        #expect(receiptOnly.count == 3)
+        #expect(receiptOnly.last == "TCP speed checks · 2 attempted")
+        let recovery = try rows(#""frameHedges":1,"hedgeWins":1"#)
+        #expect(recovery.count == 3)
+        #expect(recovery.last == "TCP parallel reads · 1 attempted · 1 took over")
+        let original = try rows(#""frameHedges":1"#)
+        #expect(original.last == "TCP parallel reads · 1 attempted")
+        let none = try rows(#""frameHedges":0,"hedgeWins":0,"speedChecks":0,"speedWins":0"#)
+        #expect(none.count == 2)
+    }
+
     @Test func udpQueueAndTransportTimingAreSeparate() throws {
         func rows(_ fields: String) throws -> [String] {
             let tunnel = try status("""
@@ -80,6 +107,8 @@ struct ContinuityHistoryTests {
         for invalid in [
             "null", "{}", "false", #""private""#,
             #"{"tcp":{"flows":-2,"failed":1,"stalls":1},"udp":{"attempts":1,"established":1,"stalls":0}}"#,
+            #"{"tcp":{"flows":2,"failed":0,"stalls":1,"frameHedges":-1},"udp":{"attempts":0,"established":0,"stalls":0}}"#,
+            #"{"tcp":{"flows":2,"failed":0,"stalls":1,"speedWins":"private"},"udp":{"attempts":0,"established":0,"stalls":0}}"#,
             #"{"tcp":{"flows":2,"failed":1,"stalls":1},"udp":{"attempts":1,"established":1,"stalls":0,"maxQueueWaitMs":-1}}"#,
             #"{"tcp":{"flows":2,"failed":1,"stalls":1},"udp":{"attempts":1,"established":1,"stalls":0,"maxQUICSmoothedRTTMs":"private"}}"#,
             #"{"tcp":{"flows":2,"failed":1,"stalls":1},"udp":{"attempts":1,"established":1,"stalls":0,"retrySent":"private"}}"#,
