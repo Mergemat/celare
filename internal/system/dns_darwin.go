@@ -40,22 +40,24 @@ static int celare_dns_status(void) {
 }
 
 static int celare_dns(int enabled) {
-	CFStringRef key = CELARE_DNS_KEY;
-	if (dns_store == NULL) {
-		dns_store = SCDynamicStoreCreate(NULL, CFSTR("celare"), NULL, NULL);
-		if (dns_store == NULL) return SCError();
-	}
 	if (!enabled) {
-		Boolean ok = SCDynamicStoreRemoveValue(dns_store, key);
-		int err = ok ? kSCStatusOK : SCError();
-		CFRelease(dns_store);
-		dns_store = NULL;
-		return err == kSCStatusNoKey ? kSCStatusOK : err;
+		// Closing our session withdraws just our temporary entry. A failed
+		// activation or a fresh process must never delete another session's key.
+		if (dns_store != NULL) {
+			CFRelease(dns_store);
+			dns_store = NULL;
+		}
+		return kSCStatusOK;
 	}
+	if (dns_store != NULL) return kSCStatusKeyExists;
+	SCDynamicStoreRef store = SCDynamicStoreCreate(NULL, CFSTR("celare"), NULL, NULL);
+	if (store == NULL) return SCError();
 	CFDictionaryRef dns = celare_dns_settings();
-	Boolean ok = SCDynamicStoreAddTemporaryValue(dns_store, key, dns);
+	Boolean ok = SCDynamicStoreAddTemporaryValue(store, CELARE_DNS_KEY, dns);
 	int err = ok ? kSCStatusOK : SCError();
 	CFRelease(dns);
+	if (ok) dns_store = store;
+	else CFRelease(store);
 	return err;
 }
 */
@@ -64,6 +66,7 @@ import "C"
 import (
 	"fmt"
 	"sync"
+	"time"
 )
 
 var dnsMu sync.Mutex
@@ -78,7 +81,19 @@ func SetTunnelDNS(enabled bool) error {
 	if enabled {
 		on = 1
 	}
-	if code := C.celare_dns(on); code != C.kSCStatusOK {
+	code := C.celare_dns(on)
+	// configd may still be withdrawing a just-closed session. Never
+	// replace an occupied key, even during an immediate reconnect.
+	if enabled && code == C.kSCStatusKeyExists {
+		for _, delay := range [...]time.Duration{25 * time.Millisecond, 75 * time.Millisecond} {
+			time.Sleep(delay)
+			code = C.celare_dns(on)
+			if code != C.kSCStatusKeyExists {
+				break
+			}
+		}
+	}
+	if code != C.kSCStatusOK {
 		return fmt.Errorf("set tunnel DNS: %s", C.GoString(C.SCErrorString(code)))
 	}
 	return nil

@@ -23,6 +23,7 @@ type RouteSpec struct {
 }
 
 var routeSequence atomic.Int32
+var errRouteUnconfirmed = errors.New("route acknowledgement unavailable")
 
 func tunnelRoutes(tun string) []RouteSpec {
 	var out []RouteSpec
@@ -116,6 +117,7 @@ func ChangeRoute(add bool, spec RouteSpec) error {
 		}
 		return err
 	}
+	// Errors after Write and before a matching reply are ambiguous.
 	buf := make([]byte, 64*1024)
 	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); {
 		n, err := unix.Read(fd, buf)
@@ -123,11 +125,11 @@ func ChangeRoute(add bool, spec RouteSpec) error {
 			if errors.Is(err, unix.EINTR) {
 				continue
 			}
-			return err
+			return fmt.Errorf("%w: %w", errRouteUnconfirmed, err)
 		}
 		msgs, err := route.ParseRIB(route.RIBTypeRoute, buf[:n])
 		if err != nil {
-			return err
+			return fmt.Errorf("%w: %w", errRouteUnconfirmed, err)
 		}
 		for _, msg := range msgs {
 			if reply, ok := msg.(*route.RouteMessage); ok && reply.ID == m.ID && reply.Seq == m.Seq && reply.Type == m.Type {
@@ -138,5 +140,5 @@ func ChangeRoute(add bool, spec RouteSpec) error {
 			}
 		}
 	}
-	return errors.New("timed out waiting for the route acknowledgement")
+	return fmt.Errorf("%w: timed out", errRouteUnconfirmed)
 }

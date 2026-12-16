@@ -39,6 +39,7 @@ func TestWatchContinuityAcrossAddressFamilies(t *testing.T) {
 				ctx, cancel := context.WithCancel(t.Context())
 				var sample atomic.Pointer[routeReading]
 				var lookups, attempts atomic.Int32
+				var started atomic.Bool
 				es := &engines{}
 				n, err := node.ParseLink(dual)
 				if err != nil {
@@ -81,7 +82,7 @@ func TestWatchContinuityAcrossAddressFamilies(t *testing.T) {
 						return nil
 					},
 					InspectCapture: func(string) system.CaptureWarning {
-						if scenario == "warning and move" && es.count() == 1 {
+						if scenario == "warning and move" && started.Load() && es.count() == 1 {
 							return system.CaptureRoutesMissing
 						}
 						return ""
@@ -114,6 +115,7 @@ func TestWatchContinuityAcrossAddressFamilies(t *testing.T) {
 				if err := d.Resume(ctx, saved); err != nil {
 					t.Fatal(err)
 				}
+				started.Store(true)
 				go watchTunnel(ctx, d, tunnel, nil)
 				synctest.Wait()
 				wait := func(want int) {

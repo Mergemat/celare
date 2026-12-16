@@ -61,7 +61,7 @@ func TestCaptureWatcherKeepsRequestedSession(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		var starts, checks atomic.Int32
 		var issue atomic.Value
-		issue.Store(system.CaptureRoutesMissing)
+		issue.Store(system.CaptureWarning(""))
 		tunnel := &system.Tunnel{
 			RestorePath:    filepath.Join(t.TempDir(), "restore.json"),
 			Routes:         func() ([]netconf.Route, error) { return []netconf.Route{{Interface: "en0", Gateway: "192.0.2.1"}}, nil },
@@ -84,6 +84,7 @@ func TestCaptureWatcherKeepsRequestedSession(t *testing.T) {
 		if err := d.Resume(ctx, saved); err != nil {
 			t.Fatal(err)
 		}
+		issue.Store(system.CaptureRoutesMissing)
 		go watchTunnel(ctx, d, tunnel, nil)
 		synctest.Wait()
 		check := func(after time.Duration, want system.CaptureWarning) {

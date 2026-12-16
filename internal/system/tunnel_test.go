@@ -246,7 +246,60 @@ func TestStopRestoresDNSAndRemovesRoutes(t *testing.T) {
 	}
 }
 
-func TestFailedRouteUndoesEverything(t *testing.T) {
+func TestCaptureBeforeStartReturns(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		warning  system.CaptureWarning
+		resolves bool
+	}{
+		{"missing route", system.CaptureRoutesMissing, false},
+		{"upstream DNS", system.CaptureDNSChanged, false},
+		{"lost TUN", system.CaptureTunnelMissing, false},
+		{"down", system.CaptureTunnelDown, false},
+		{"unavailable", "unknown", false},
+		{"settled", system.CaptureRoutesMissing, true},
+		{"engine exited", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &fakeRunner{netstat: netstatOut}
+			e := &fakeEngine{}
+			tun, restore := newTunnel(t, r, e)
+			attempts := 0
+			tun.InspectCapture = func(name string) system.CaptureWarning {
+				attempts++
+				if name != "utun5" || tun.TunName() != "" || !r.has("dns true") || r.has("dns false") {
+					t.Fatal("verification out of order")
+				}
+				if tc.name == "engine exited" {
+					e.last.crash()
+				}
+				if attempts > 1 && tc.resolves {
+					return ""
+				}
+				return tc.warning
+			}
+			err := tun.Start(tokyo)
+			if tc.resolves {
+				if err != nil || attempts != 2 || tun.TunName() != "utun5" {
+					t.Fatalf("transient failure: attempts=%d, err=%v", attempts, err)
+				}
+				if err := tun.Stop(); err != nil {
+					t.Fatal(err)
+				}
+			} else if !errors.Is(err, daemon.ErrCaptureUnavailable) || attempts == 0 || attempts > 3 {
+				t.Fatalf("capture checks=%d, err=%v", attempts, err)
+			}
+			if e.closed != 1 || tun.Interface() != "" || !r.has("dns false") || !r.has("delete ::/1 via utun5 scoped=false") {
+				t.Fatalf("leaked provisional session: %v", r.ran)
+			}
+			if _, err := os.Stat(restore); !errors.Is(err, os.ErrNotExist) {
+				t.Fatal("recovery data retained after successful rollback")
+			}
+		})
+	}
+}
+
+func TestFailedRouteReleasesOnlyInstalledRoutes(t *testing.T) {
 	r := &fakeRunner{netstat: netstatOut, failWhen: "128.0.0.0/1"}
 	e := &fakeEngine{}
 	tun, restore := newTunnel(t, r, e)
@@ -254,8 +307,14 @@ func TestFailedRouteUndoesEverything(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "File exists") {
 		t.Fatalf("err = %v, want the route error", err)
 	}
-	if !r.has("dns false") || !r.has("delete 0.0.0.0/1 via utun5 scoped=false") {
-		t.Errorf("ran %v, want routes removed and DNS restored", r.ran)
+	if !slices.Equal(r.ran, []string{
+		"add 0.0.0.0/0 via en0 scoped=true",
+		"add 0.0.0.0/1 via utun5 scoped=false",
+		"add 128.0.0.0/1 via utun5 scoped=false",
+		"delete 0.0.0.0/1 via utun5 scoped=false",
+		"delete 0.0.0.0/0 via en0 scoped=true",
+	}) {
+		t.Errorf("unexpected effects after rejected route: %v", r.ran)
 	}
 	if e.closed != 1 {
 		t.Errorf("engine closed %d times, want 1", e.closed)
@@ -267,6 +326,60 @@ func TestFailedRouteUndoesEverything(t *testing.T) {
 
 // After a crash the daemon restarts and finds the restore file: the
 // system must get its routes and DNS back before anything else.
+func TestStartCannotTakeOverExistingDNS(t *testing.T) {
+	r := &fakeRunner{netstat: netstatOut}
+	e := new(fakeEngine)
+	tun, _ := newTunnel(t, r, e)
+	conflict := errors.New("occupied DNS key")
+	tun.SetDNS = func(enable bool) error {
+		if !enable {
+			t.Fatal("removed unowned DNS")
+		}
+		return conflict
+	}
+	if err := tun.Start(tokyo); !errors.Is(err, conflict) || e.closed != 1 || !r.has("delete ::/1 via utun5 scoped=false") || tun.TunName() != "" {
+		t.Fatalf("DNS conflict: %v, changes %v", err, r.ran)
+	}
+}
+
+func TestPartialRollbackSurvivesCleanupFailure(t *testing.T) {
+	for _, failed := range []string{"0.0.0.0/1", "128.0.0.0/1", "8000::/1"} {
+		t.Run(failed, func(t *testing.T) {
+			r := &fakeRunner{netstat: netstatOut, failWhen: failed}
+			e := new(fakeEngine)
+			tun, restore := newTunnel(t, r, e)
+			busy := errors.New("cannot remove scoped route")
+			tun.ChangeRoute = func(add bool, spec system.RouteSpec) error {
+				if !add && spec.Scoped {
+					return busy
+				}
+				return r.route(add, spec)
+			}
+			if err := tun.Start(tokyo); !errors.Is(err, busy) || strings.Contains(err.Error(), "changes undone") || e.closed != 1 {
+				t.Fatalf("lost cleanup failure: %v", err)
+			}
+			data, err := os.ReadFile(restore)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.ran = nil
+			if err := tun.Start(tokyo); !errors.Is(err, busy) || len(e.configs) != 1 {
+				t.Fatalf("started over unresolved cleanup: %v", err)
+			}
+			if b, err := os.ReadFile(restore); err != nil || string(b) != string(data) {
+				t.Fatal("overwrote prior state")
+			}
+			fresh := &system.Tunnel{ChangeRoute: r.route, SetDNS: r.dns, RestorePath: restore}
+			if err := fresh.Recover(); err != nil {
+				t.Fatal(err)
+			}
+			if r.has("dns false") || r.has("delete "+failed+" via utun5 scoped=false") || !r.has("delete 0.0.0.0/0 via en0 scoped=true") {
+				t.Fatalf("recovery touched unowned state: %v", r.ran)
+			}
+		})
+	}
+}
+
 func TestRecoverUndoesACrashedSession(t *testing.T) {
 	r := &fakeRunner{netstat: netstatOut}
 	e := &fakeEngine{}

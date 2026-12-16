@@ -55,7 +55,10 @@ flow fails without a direct retry. With a proxy default and no rules, the
 core handles the packet device directly.
 
 For example, put a domain block above a direct IP range to block that
-name even inside the range. A rule can only match a name the app exposes.
+name even inside the range. Celare treats a final dot in a DNS name as
+optional for explicit `full:` and `domain:` rules. GeoSite lists and
+patterns keep their own matching behavior. A rule can only match a name
+the app exposes.
 To check the order offline, supply the IP the app dialed and the name it sent.
 
     celare rules explain 203.0.113.9 --domain example.org --node "My VPS"
@@ -163,8 +166,10 @@ gateway or address family on two consecutive checks, five seconds apart.
 A change that keeps the interface, address family and gateway unchanged can go
 unnoticed. While reconnecting, traffic may use the ordinary network.
 
-Celare checks the tunnel interface, both halves of the IPv4 and IPv6 routing
-tables and its temporary DNS entry every five seconds. Two matching failures
+Before reporting a successful connection, Celare checks the tunnel interface,
+both halves of the IPv4 and IPv6 routing tables and its temporary DNS entry.
+If verification fails, Celare undoes the change and tries to restore the
+previous session. During use the check runs every five seconds. Two matching failures
 show a warning in the menu and in `celare status`. The session stays available
 for Disconnect. In JSON, `state` describes the session and
 `system.captureWarning` reports the problem. The checks send no traffic.

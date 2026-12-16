@@ -13,6 +13,7 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -74,7 +75,11 @@ type session struct {
 	// ScopedRoute is where 0.2.6 and earlier recorded their one scoped
 	// default; only read when recovering their crashed sessions.
 	ScopedRoute *RouteSpec `json:"scopedRoute,omitempty"`
-	engine      Engine
+	// An interrupted installation can leave just a prefix of the route
+	// list. Omitted in successful sessions and older recovery files.
+	AppliedRoutes *int `json:"appliedRoutes,omitempty"`
+	dnsInstalled  bool
+	engine        Engine
 	// The selected route is only needed by the running session's watcher.
 	uplink                      netconf.Route
 	otherFamily                 string // A/AAAA sibling, in memory only
@@ -256,6 +261,10 @@ func (t *Tunnel) start(s daemon.Spec, launch func(PacketPlan) (PacketEngine, err
 	if running {
 		return errors.New("tunnel already running")
 	}
+	// Never overwrite recovery data if a previous rollback could not finish.
+	if err := t.Recover(); err != nil {
+		return fmt.Errorf("finish previous VPN cleanup: %w", err)
+	}
 	clock := newStopwatch()
 	routes, err := t.routes()
 	if err != nil {
@@ -338,17 +347,23 @@ func (t *Tunnel) start(s daemon.Spec, launch func(PacketPlan) (PacketEngine, err
 	}
 	clock.lap("engine")
 
+	abort := func(reason error) error {
+		if err := t.undo(sess); err != nil {
+			return fmt.Errorf("%w; VPN cleanup incomplete: %w", reason, err)
+		}
+		return fmt.Errorf("%w; changes undone", reason)
+	}
 	// Establish the bound upstream before installing the tunnel routes.
 	// DNS changes last so queries cannot enter an unrouted tunnel.
 	if err := t.setRoutes(true, sess); err != nil {
-		t.undo(sess)
-		return fmt.Errorf("%w; changes undone", err)
+		// Narrow crash recovery before attempting to remove the owned prefix.
+		return abort(errors.Join(err, t.writeRestore(sess)))
 	}
 	clock.lap("routes")
 	if err := t.setDNS(true); err != nil {
-		t.undo(sess)
-		return fmt.Errorf("%w; changes undone", err)
+		return abort(err)
 	}
+	sess.dnsInstalled = true
 	clock.lap("dns")
 	// With the tunnel's routes in place, the server must still be
 	// reachable on the selected uplink.
@@ -358,10 +373,13 @@ func (t *Tunnel) start(s daemon.Spec, launch func(PacketPlan) (PacketEngine, err
 		err = t.reach(n, up.Interface)
 	}
 	if err != nil {
-		t.undo(sess)
-		return fmt.Errorf("the server %s:%d stopped answering over %s once traffic was routed into the tunnel: %v; changes undone", n.Address, n.Port, up.Interface, err)
+		return abort(fmt.Errorf("the server %s:%d stopped answering over %s once traffic was routed into the tunnel: %w", n.Address, n.Port, up.Interface, err))
 	}
 	clock.lap("recheck")
+	if err := t.verifyStarted(sess); err != nil {
+		return abort(fmt.Errorf("%w: %v", daemon.ErrCaptureUnavailable, err))
+	}
+	clock.lap("capture")
 	t.logf("started %s via %s: %s", sess.Tun, up.Interface, clock)
 	t.mu.Lock()
 	t.session = sess
@@ -438,20 +456,33 @@ func MissingScopedDefaults(routes []netconf.Route, iface string) []RouteSpec {
 }
 
 func (t *Tunnel) setRoutes(add bool, s *session) error {
+	// Add upstream defaults first. Remove them last so a partial rollback
+	// cannot strand the remaining tunnel routes.
+	specs := append(slices.Clone(s.ScopedRoutes), tunnelRoutes(s.Tun)...)
 	if add {
-		for _, spec := range s.ScopedRoutes {
+		for i, spec := range specs {
 			if err := t.changeRoute(true, spec); err != nil {
+				// An accepted write with a lost acknowledgement may have taken
+				// effect. A rejected write, such as EEXIST, never belongs to us.
+				if errors.Is(err, errRouteUnconfirmed) {
+					i++
+				}
+				s.AppliedRoutes = &i
 				return err
 			}
 		}
+		return nil
+	}
+	if n := s.AppliedRoutes; n != nil {
+		if *n < 0 || *n > len(specs) {
+			return errors.New("invalid route count in VPN recovery file")
+		}
+		specs = specs[:*n]
 	}
 	var errs []error
-	for _, spec := range tunnelRoutes(s.Tun) {
-		errs = append(errs, t.changeRoute(add, spec))
-	}
-	if !add {
-		for _, spec := range s.ScopedRoutes {
-			errs = append(errs, t.changeRoute(false, spec))
+	for _, spec := range slices.Backward(specs) {
+		if err := t.changeRoute(false, spec); err != nil {
+			errs = append(errs, err)
 		}
 	}
 	return errors.Join(errs...)
@@ -514,7 +545,10 @@ func (t *Tunnel) Recover() error {
 // file after any failure so recovery can retry.
 func (t *Tunnel) undo(s *session) error {
 	clock := newStopwatch()
-	dnsErr := t.setDNS(false)
+	var dnsErr error
+	if s.dnsInstalled || s.engine == nil && s.AppliedRoutes == nil {
+		dnsErr = t.setDNS(false)
+	}
 	clock.lap("dns")
 	routeErr := t.setRoutes(false, s)
 	clock.lap("routes")
@@ -538,7 +572,16 @@ func (t *Tunnel) writeRestore(s *session) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(t.RestorePath, b, 0o600)
+	f, err := os.CreateTemp(filepath.Dir(t.RestorePath), ".restore-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	_, werr := f.Write(b)
+	if err := errors.Join(werr, f.Close()); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), t.RestorePath)
 }
 
 // pinAddress replaces the server's domain with its IP. Once DNS points

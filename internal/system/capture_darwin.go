@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"time"
 
 	"golang.org/x/net/route"
 	"golang.org/x/sys/unix"
@@ -139,6 +140,33 @@ func (t *Tunnel) VerifyCapture() error {
 	if t.session != s {
 		return errors.New("VPN session changed during verification")
 	}
+	return captureError(s, warning)
+}
+
+// No other goroutine can publish this session while Start owns it. Give
+// the route table a short chance to settle on the failure path only.
+func (t *Tunnel) verifyStarted(s *session) error {
+	var err error
+	for _, delay := range [...]time.Duration{0, 25 * time.Millisecond, 75 * time.Millisecond} {
+		if delay > 0 {
+			select {
+			case <-s.engine.Done():
+				return errors.New("VPN engine stopped")
+			case <-time.After(delay):
+			}
+		}
+		var warning CaptureWarning
+		if t.InspectCapture != nil {
+			warning = t.InspectCapture(s.Tun)
+		}
+		if err = captureError(s, warning); err == nil {
+			return nil
+		}
+	}
+	return err
+}
+
+func captureError(s *session, warning CaptureWarning) error {
 	select {
 	case <-s.engine.Done():
 		return errors.New("VPN engine stopped")

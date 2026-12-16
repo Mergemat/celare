@@ -1,9 +1,11 @@
 package system
 
 import (
+	"errors"
 	"net/netip"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +13,35 @@ import (
 	"golang.org/x/net/route"
 	"golang.org/x/sys/unix"
 )
+
+func TestRollbackScopeWhenAcknowledgementIsLost(t *testing.T) {
+	for _, tc := range []struct {
+		problem error
+		want    int
+	}{{unix.EEXIST, 1}, {errRouteUnconfirmed, 2}} {
+		var removed []RouteSpec
+		s := &session{Tun: "utun6"}
+		plan := tunnelRoutes(s.Tun)
+		tun := Tunnel{ChangeRoute: func(add bool, spec RouteSpec) error {
+			if !add {
+				removed = append(removed, spec)
+			} else if spec == plan[1] {
+				return tc.problem
+			}
+			return nil
+		}}
+		if err := tun.setRoutes(true, s); !errors.Is(err, tc.problem) {
+			t.Fatal(err)
+		}
+		if err := tun.setRoutes(false, s); err != nil {
+			t.Fatal(err)
+		}
+		slices.Reverse(removed)
+		if !slices.Equal(removed, plan[:tc.want]) {
+			t.Errorf("problem %v removed %v", tc.problem, removed)
+		}
+	}
+}
 
 func TestIPv6ScopedGateway(t *testing.T) {
 	m, err := routeMessage(true, RouteSpec{Prefix: netip.MustParsePrefix("::/0"), Interface: "en0", Gateway: "fe80::1%en0", Scoped: true}, 7)

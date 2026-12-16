@@ -25,7 +25,7 @@ func sharedCandidate(t *testing.T) daemon.Spec {
 }
 
 func TestPrepareSharedSwitch(t *testing.T) {
-	for _, state := range []string{"ok", "unreachable", "canceled", "changed gateway", "changed interface", "changed pairing", "core exited", "router exited", "failed route", "failed check"} {
+	for _, state := range []string{"ok", "unreachable", "canceled", "changed gateway", "changed interface", "changed pairing", "core exited", "router exited", "failed route", "failed check", "lost capture"} {
 		t.Run(state, func(t *testing.T) {
 			s := sharedCandidate(t)
 			tun := simulatedTunnel(t)
@@ -47,6 +47,15 @@ func TestPrepareSharedSwitch(t *testing.T) {
 				}
 				routes = len(active)
 				return nil
+			}
+			tun.InspectCapture = func(string) CaptureWarning {
+				if !dns || routes != 4 || tun.TunName() != "" {
+					t.Fatal("wrong publication order")
+				}
+				if replacing && state == "lost capture" {
+					return CaptureRoutesMissing
+				}
+				return ""
 			}
 			tun.SetDNS = func(enable bool) error { mutations++; dns = enable; return nil }
 			old := &routedStub{done: make(chan struct{})}
