@@ -3,6 +3,7 @@ import SwiftUI
 @main
 struct CelareApp: App {
     @ViewState private var model: AppModel
+    @ViewState private var setupWindow = ContinuitySetupWindow()
 
     init() {
         let model = AppModel()
@@ -33,7 +34,7 @@ struct CelareApp: App {
 
     var body: some Scene {
         MenuBarExtra {
-            MenuView(model: model)
+            MenuView(model: model, openContinuity: { setupWindow.show(model: model) })
         } label: {
             Image(nsImage: Mark.menuBarImage(connected: model.tunnel?.isUp == true))
         }

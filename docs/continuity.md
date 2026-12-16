@@ -7,25 +7,46 @@ gateway over the selected uplink. No loopback proxy is required.
 
 ## Pair with a VPS
 
-Use Celare 0.3.0 or later. Replace `YOUR_VPS` with a Linux host where you can log in as root over SSH.
-Allow TCP and UDP on port 8443. On your Mac, run
+In Celare 0.3.1 or later, select **+ → Set up Continuity** or open the **…** menu.
+Enter a VPS IP or a configured SSH alias, name the profile and click **Pair VPS**.
+The Mac needs Homebrew or Continuity 0.1.1+. The Linux VPS needs a root SSH login,
+systemd 247+, Python 3.8+ and inbound TCP and UDP on port 8443.
+
+The pairing window uses a known SSH host and key. If you need to verify the host
+key or type a password, choose **Continue in Terminal**. macOS handles administrator
+approval for the packet core. The app never asks you to paste an SSH password or
+copy a private key. The final HTTPS test leaves your current tunnel in place.
+
+In **Advanced**, choose **All public ports** for other apps. Selecting a profile while
+connected switches the VPN immediately. For a timed rollback, use
+`celare connect "My VPS" --confirm 60s`. Check your apps and run `celare confirm ID`
+with the returned ID to keep the connection. A tunnel change can briefly expose
+traffic to the ordinary network. There is no kill switch.
+
+## Existing routing settings
+
+A shared configuration needs the proxy default, no split rules and a single
+public IP-based DNS-over-HTTPS URL. If your settings differ, setup will stop
+before contacting the VPS. To continue, enable **Use separate routing**. While
+this profile is active it skips **all** custom rules, including blocks and direct
+routes, and uses `https://1.1.1.1/dns-query` through the gateway. Leave the
+option off if a block must always apply. Other profiles keep their settings.
+
+The equivalent CLI for a new profile with separate routing is
 
 ```sh
 brew install mergemat/tap/continuity
-continuity setup root@YOUR_VPS --all-ports
+continuity setup root@YOUR_VPS --all-ports --full-tunnel
 ```
 
-The installer sets up both ends, exchanges only public certificates and checks the **My VPS** profile.
-It leaves the system tunnel in place. Omit `--all-ports` to restrict the device to web ports.
-Setup pairs one Mac and uses 90-day certificates. [Install, retry, or roll back a connection](https://github.com/Mergemat/continuity/blob/v0.1.0/INSTALL.md).
-
-If you have custom split rules, review the requirements below before making changes.
-For additional devices or hand-written profiles, see [manual setup](#first-use-with-celare-030).
+For a manually paired device, use `celare nodes add --full-tunnel 'continuity://…'`.
+Celare stores the choice locally as `full_tunnel = true` in that node. Links and
+subscriptions cannot turn it on. Automatic fastest-node selection skips these
+profiles, but a previously selected one can reconnect. See the
+[setup guide](https://github.com/Mergemat/continuity/blob/main/INSTALL.md) for retries.
 
 ## What is supported
 
-Use a configuration with default `proxy`, no split rules and one public
-IP-based DoH URL such as the default `https://1.1.1.1/dns-query`.
 By default the core forwards public TCP connections on ports 80 and 443.
 UDP on 443 is opt-in and requires a gateway grant.
 Use `ports=1` to request additional destination ports for this device.
@@ -62,11 +83,11 @@ Choose at most one of `repair=1`, `retry=1` or
 
 The host can still send traffic outside utun through other routes. This integration has no kill switch.
 
-## First use with Celare 0.3.0
+## Manual setup
 
-The [Continuity 0.1.0 release](https://github.com/Mergemat/continuity/releases/tag/v0.1.0)
+The [Continuity release](https://github.com/Mergemat/continuity/releases/latest)
 provides the macOS core and the Linux gateway separately. See the
-[manual installation guide](https://github.com/Mergemat/continuity/blob/v0.1.0/MANUAL.md)
+[manual installation guide](https://github.com/Mergemat/continuity/blob/main/MANUAL.md)
 for archive verification, server setup and certificate exchange. A bare
 `continuity keygen` command with an identity prefix defaults to seven days.
 The pairing wizard and the manual example use 90 days. Plan renewal on both ends.
@@ -83,12 +104,9 @@ celare config init --continuity
 ```
 
 This creates the proxy default and DoH resolver without any split rules.
-It refuses to overwrite existing settings. Ordinary `celare config init`
-and automatic setup in the menu include a `local` direct rule, which
-prevents a Continuity connection. Inspect an existing configuration with
-`celare rules list`. Rules apply to every profile. Only on a fresh,
-dedicated setup where the starter rule is unwanted, run
-`celare rules remove local`. Keep your existing policy if you rely on it.
+It refuses to overwrite existing settings. The ordinary initializer creates a
+direct rule named `local`. If you want to keep that rule for your other profiles,
+review [separate routing](#existing-routing-settings) before importing.
 
 ## Local setup
 

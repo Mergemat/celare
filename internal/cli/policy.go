@@ -41,19 +41,20 @@ func table(w io.Writer) *tabwriter.Writer { return tabwriter.NewWriter(w, 0, 0, 
 // ---- nodes
 
 type nodeView struct {
-	Name      string `json:"name"`
-	Source    string `json:"source"`
-	Protocol  string `json:"protocol"`
-	Address   string `json:"address"`
-	Port      int    `json:"port"`
-	Transport string `json:"transport,omitempty"`
-	Security  string `json:"security,omitempty"`
+	Name       string `json:"name"`
+	Source     string `json:"source"`
+	Protocol   string `json:"protocol"`
+	Address    string `json:"address"`
+	Port       int    `json:"port"`
+	Transport  string `json:"transport,omitempty"`
+	Security   string `json:"security,omitempty"`
+	FullTunnel bool   `json:"fullTunnel,omitempty"`
 }
 
 func viewOf(e library.Entry) nodeView {
 	return nodeView{
 		Name: e.Name, Source: e.Source, Protocol: e.Node.Protocol, Address: e.Node.Address, Port: e.Node.Port,
-		Transport: e.Node.Transport.Type, Security: e.Node.Security.Type,
+		Transport: e.Node.Transport.Type, Security: e.Node.Security.Type, FullTunnel: e.FullTunnel,
 	}
 }
 
@@ -69,12 +70,13 @@ share links; subscription nodes come from 'subs update' and are named
 	return cmd
 }
 
-func (a *app) entries() ([]library.Entry, error) {
+func (a *app) entries() ([]library.Entry, config.Config, error) {
 	cfg, err := a.loadConfig()
 	if err != nil {
-		return nil, err
+		return nil, config.Config{}, err
 	}
-	return a.library().Nodes(cfg)
+	entries, err := a.library().Nodes(cfg)
+	return entries, cfg, err
 }
 
 func (a *app) nodesListCmd() *cobra.Command {
@@ -83,7 +85,7 @@ func (a *app) nodesListCmd() *cobra.Command {
 		Short: "List every node",
 		Args:  exactArgs(0, "no arguments"),
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			es, err := a.entries()
+			es, _, err := a.entries()
 			if err != nil {
 				return err
 			}
@@ -97,10 +99,14 @@ func (a *app) nodesListCmd() *cobra.Command {
 			}
 			return a.ok(views, func(w io.Writer) {
 				tw := table(w)
-				fmt.Fprintln(tw, "NAME\tPROTOCOL\tSERVER\tTRANSPORT\tSECURITY\tSOURCE")
+				fmt.Fprintln(tw, "NAME\tPROTOCOL\tSERVER\tTRANSPORT\tSECURITY\tSOURCE\tROUTING")
 				for _, v := range views {
-					fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", v.Name, v.Protocol,
-						net.JoinHostPort(v.Address, fmt.Sprint(v.Port)), dash(v.Transport), dash(v.Security), v.Source)
+					routing := "global"
+					if v.FullTunnel {
+						routing = "full tunnel"
+					}
+					fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", v.Name, v.Protocol,
+						net.JoinHostPort(v.Address, fmt.Sprint(v.Port)), dash(v.Transport), dash(v.Security), v.Source, routing)
 				}
 				tw.Flush()
 			}, next...)
@@ -122,7 +128,7 @@ func (a *app) nodesShowCmd() *cobra.Command {
 		Short: "Show a node's parsed settings (credentials redacted unless --reveal)",
 		Args:  exactArgs(1, "one node name"),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			es, err := a.entries()
+			es, _, err := a.entries()
 			if err != nil {
 				return err
 			}
@@ -135,6 +141,9 @@ func (a *app) nodesShowCmd() *cobra.Command {
 					n = n.Redacted()
 				}
 				data := map[string]any{"name": e.Name, "source": e.Source, "node": n}
+				if e.FullTunnel {
+					data["fullTunnel"] = true
+				}
 				return a.ok(data, func(w io.Writer) { printJSON(w, data) }, "celare connect "+quoteArg(e.Name))
 			}
 			return failure("node_not_found", fmt.Sprintf("no node named %q", args[0]), "run `celare nodes list` for the names")
@@ -146,12 +155,18 @@ func (a *app) nodesShowCmd() *cobra.Command {
 
 func (a *app) nodesAddCmd() *cobra.Command {
 	var name string
-	var dryRun bool
+	var dryRun, fullTunnel bool
 	cmd := &cobra.Command{
 		Use:   "add <share-link>",
 		Short: "Add a node from a share link (vless://, vmess://, trojan://, ss://, hysteria2://, masque://, wireguard://, localsocks://, continuity://)",
 		Long: `Add a node to config.toml from a share link. The name defaults to the link's
-#fragment. Quote the link: it contains & and ?.`,
+#fragment. Quote the link because it contains & and ?.
+
+For a manual Continuity node, --full-tunnel routes traffic through the
+gateway without applying global rules, including local-network bypasses
+and blocks. It uses https://1.1.1.1/dns-query through the tunnel. Other
+profiles keep their routing and DNS settings. Only the local config stores
+this choice.`,
 		Args: exactArgs(1, "one share link"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			link := strings.TrimSpace(args[0])
@@ -165,8 +180,14 @@ func (a *app) nodesAddCmd() *cobra.Command {
 			if name == "" {
 				name = n.Protocol + "-" + n.Address
 			}
-			entry := config.NodeEntry{Name: name, Link: link}
+			entry := config.NodeEntry{Name: name, Link: link, FullTunnel: fullTunnel}
 			data := map[string]any{"name": name, "node": n.Redacted(), "dryRun": dryRun}
+			if fullTunnel {
+				if n.Protocol != node.Continuity || strings.Contains(name, "/") {
+					return usageError{errors.New("--full-tunnel requires a manual Continuity node with no slash in its name")}
+				}
+				data["fullTunnel"] = true
+			}
 			if !dryRun {
 				if err := config.AddNode(a.configPath(), entry); err != nil {
 					return failure("config_edit_failed", err.Error(), "")
@@ -178,10 +199,14 @@ func (a *app) nodesAddCmd() *cobra.Command {
 					verb = "would add"
 				}
 				fmt.Fprintf(w, "%s node %q (%s %s:%d)\n", verb, name, n.Protocol, n.Address, n.Port)
+				if fullTunnel {
+					fmt.Fprintln(w, "  full tunnel · no global rules · DNS over HTTPS via 1.1.1.1")
+				}
 			}, "celare connect "+quoteArg(name)+" --confirm 30s")
 		},
 	}
 	cmd.Flags().StringVar(&name, "name", "", "node name (default: the link's #fragment)")
+	cmd.Flags().BoolVar(&fullTunnel, "full-tunnel", false, "ignore global rules and use Celare's default DNS for this Continuity node only")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "show what would be added without writing config.toml")
 	return cmd
 }

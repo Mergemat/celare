@@ -556,15 +556,30 @@ func watchTunnel(ctx context.Context, d *daemon.Daemon, t *system.Tunnel, engine
 		if bound == "" {
 			continue
 		}
-		up, err := t.Upstream(t.TunName(), t.ServerAddress())
-		if err != nil || up.Interface == bound {
+		current := d.Current()
+		if current == nil {
 			continue
 		}
-		reason := fmt.Sprintf("upstream moved from %s to %s", bound, up.Interface)
-		if err := d.Restart(reason, func() bool { return t.Interface() == bound }); err != nil && !errors.Is(err, context.Canceled) {
+		next, err := watchedInterface(t, current.Node, t.TunName(), t.ServerAddress())
+		if err != nil || next == bound {
+			continue
+		}
+		reason := fmt.Sprintf("upstream moved from %s to %s", bound, next)
+		if err := d.Restart(reason, func() bool { return d.Current() == current && t.Interface() == bound }); err != nil && !errors.Is(err, context.Canceled) {
 			log.Printf("restart after network change: %v", err)
 		}
 	}
+}
+
+// Keep using the pinned server for name-based profiles. Continuity has
+// literal addresses and can move to an uplink with only the other family.
+func watchedInterface(t *system.Tunnel, n node.Node, ours, pinned string) (string, error) {
+	if n.Protocol == node.Continuity && n.Packet.Alternate != "" {
+		_, route, err := t.ResolveUpstream(n, ours)
+		return route.Interface, err
+	}
+	route, err := t.Upstream(ours, pinned)
+	return route.Interface, err
 }
 
 // restartDelay spaces out restarts of an engine that keeps exiting: the

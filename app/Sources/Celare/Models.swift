@@ -57,8 +57,12 @@ struct NodeView: Decodable, Sendable, Identifiable, Hashable {
     let port: Int
     let transport: String?
     let security: String?
+    /// Only locally opted-in Continuity nodes set this flag.
+    var fullTunnel: Bool?
 
     var id: String { name }
+
+    static let fullTunnelHelp = "Full tunnel skips all global rules, including blocks and direct routes. DNS goes through the tunnel to 1.1.1.1."
 }
 
 struct TestResult: Decodable, Sendable, Hashable {

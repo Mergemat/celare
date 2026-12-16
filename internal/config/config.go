@@ -21,8 +21,22 @@ type Config struct {
 
 // NodeEntry is a node the user added by hand, stored as its share link.
 type NodeEntry struct {
-	Name string `toml:"name" json:"name"`
-	Link string `toml:"link" json:"link"`
+	Name       string `toml:"name" json:"name"`
+	Link       string `toml:"link" json:"link"`
+	FullTunnel bool   `toml:"full_tunnel,omitempty" json:"fullTunnel,omitempty"`
+}
+
+// Parse validates local options separately from the share link. A link or
+// subscription can never opt a user out of their configured routing rules.
+func (n NodeEntry) Parse() (node.Node, error) {
+	parsed, err := node.ParseLink(n.Link)
+	if err != nil {
+		return node.Node{}, err
+	}
+	if n.FullTunnel && (parsed.Protocol != node.Continuity || n.Name == "" || strings.Contains(n.Name, "/")) {
+		return node.Node{}, errors.New("full_tunnel requires a manual Continuity node")
+	}
+	return parsed, nil
 }
 
 type Subscription struct {
@@ -83,7 +97,7 @@ func (c Config) Check() []Problem {
 			add(field+".name", "%q is used by an earlier node", n.Name)
 		}
 		seen[n.Name] = true
-		if _, err := node.ParseLink(n.Link); err != nil {
+		if _, err := n.Parse(); err != nil {
 			add(field+".link", "%v", err)
 		}
 	}

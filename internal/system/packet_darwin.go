@@ -39,6 +39,32 @@ type PacketPlan struct {
 	Interface, Tun, DNS string
 }
 
+// Keep this in sync with Continuity's relay.ValidResolverIP. Go considers
+// several special-use networks global unicast even though the gateway cannot
+// serve them. Check them before launching the core or changing any routes.
+var packetDNSExcluded = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("192.0.0.0/24"), netip.MustParsePrefix("192.0.2.0/24"),
+	netip.MustParsePrefix("192.88.99.0/24"), netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("198.51.100.0/24"), netip.MustParsePrefix("203.0.113.0/24"),
+	netip.MustParsePrefix("240.0.0.0/4"), netip.MustParsePrefix("2001::/23"),
+	netip.MustParsePrefix("2001:db8::/32"), netip.MustParsePrefix("2002::/16"),
+	netip.MustParsePrefix("3fff::/20"),
+}
+var packetDNSGlobalV6 = netip.MustParsePrefix("2000::/3")
+
+func validPacketResolverIP(ip netip.Addr) bool {
+	if ip.Is4In6() || ip.Zone() != "" || !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.Is6() && !packetDNSGlobalV6.Contains(ip) {
+		return false
+	}
+	for _, p := range packetDNSExcluded {
+		if p.Contains(ip) {
+			return false
+		}
+	}
+	return true
+}
+
 func packetPlan(s daemon.Spec, n node.Node, sess *session) (PacketPlan, error) {
 	if err := n.ValidateContinuity(); err != nil {
 		return PacketPlan{}, err
@@ -58,7 +84,7 @@ func packetPlan(s daemon.Spec, n node.Node, sess *session) (PacketPlan, error) {
 		return PacketPlan{}, errors.New("continuity requires https://IP/dns-query")
 	}
 	ip, err := netip.ParseAddr(u.Hostname())
-	if err != nil || ip.Is4In6() || ip.Zone() != "" || ip.IsPrivate() || !ip.IsGlobalUnicast() {
+	if err != nil || !validPacketResolverIP(ip) {
 		return PacketPlan{}, errors.New("continuity requires a public resolver IP")
 	}
 	return PacketPlan{n, sess.Interface, sess.Tun, ip.String()}, nil

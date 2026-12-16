@@ -37,6 +37,9 @@ func printTunnel(w io.Writer, t api.Tunnel) {
 	since := t.Since.Local().Format("15:04")
 	if t.State == "up" {
 		line := fmt.Sprintf("up · %s · since %s", t.Node, since)
+		if t.FullTunnel {
+			line += " · full tunnel · global rules inactive"
+		}
 		if t.System != nil && t.System.Interface != "" {
 			line += fmt.Sprintf(" · %s → %s", t.System.Interface, t.System.Tun)
 		}
@@ -101,6 +104,9 @@ func endpointName(e *daemon.Endpoint) string {
 	if e == nil {
 		return "down"
 	}
+	if e.FullTunnel {
+		return e.Node + " (full tunnel)"
+	}
 	return e.Node
 }
 
@@ -119,16 +125,16 @@ func (f *changeFlags) register(cmd *cobra.Command, probe bool) {
 }
 
 func (a *app) change(cmd *cobra.Command, action daemon.Action, nodeName string, f changeFlags) error {
-	if action != daemon.Disconnect {
-		if cfg, err := a.loadConfig(); err == nil {
-			a.warnDNS(cfg)
-		}
-	}
 	c, err := a.client().CreateChange(cmd.Context(), api.ChangeRequest{
 		Action: action, Node: nodeName, Confirm: f.confirm, Probe: f.probe, DryRun: f.dryRun,
 	})
 	if err != nil {
 		return err
+	}
+	if c.To != nil && !c.To.FullTunnel {
+		if cfg, err := a.loadConfig(); err == nil {
+			a.warnDNS(cfg)
+		}
 	}
 	var next []string
 	switch c.State {
@@ -160,6 +166,9 @@ func printChange(w io.Writer, c daemon.Change) {
 	}
 	if c.Reason != "" {
 		fmt.Fprintln(w, "  "+c.Reason)
+	}
+	if c.To != nil && c.To.FullTunnel {
+		fmt.Fprintln(w, "  Global rules stay saved but inactive on this profile. DNS uses https://1.1.1.1/dns-query through the tunnel.")
 	}
 	printDiff(w, c.Diff)
 }

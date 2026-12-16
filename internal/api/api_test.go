@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -228,6 +229,50 @@ func mustChange(t *testing.T, c *api.Client, r api.ChangeRequest) daemon.Change 
 }
 
 type failingProbe struct{}
+
+type cleanupFailure struct{ fakeTunnel }
+
+func (f *cleanupFailure) Stop() error {
+	f.running = ""
+	return errors.New("could not restore DNS")
+}
+
+func TestFailedRollbackKeepsItsDiagnostic(t *testing.T) {
+	for _, op := range []string{"probe", "manual"} {
+		t.Run(op, func(t *testing.T) {
+			e := serve(t, configTOML)
+			srv := &api.Server{
+				Daemon:    daemon.New(&cleanupFailure{}, realClock{}, failingProbe{}),
+				ConfigDir: e.dir, StatePath: filepath.Join(e.dir, "failure-state.json"),
+				Diagnose: func(context.Context, *daemon.Spec) string {
+					t.Error("diagnostic probe ran without a restored route")
+					return "not restored"
+				},
+			}
+			sock := e.sock + "-rollback"
+			stop, err := srv.Listen(sock, os.Getuid())
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { stop(); os.Remove(sock) })
+			client := api.NewClient(sock)
+			if op == "manual" {
+				ch := mustChange(t, client, api.ChangeRequest{Action: "connect", Node: "tokyo", Confirm: "30s"})
+				_, err = client.Revert(ctx, ch.ID)
+			} else {
+				_, err = client.CreateChange(ctx, api.ChangeRequest{Action: "connect", Node: "tokyo", Probe: "https://example.test"})
+			}
+			var eAPI *api.Error
+			if !errors.As(err, &eAPI) || !strings.Contains(eAPI.Hint, "Rollback failed") || eAPI.Change == nil || eAPI.Change.State != daemon.Failed {
+				t.Fatalf("missing rollback warning: %#v", err)
+			}
+			state, err := client.Tunnel(ctx)
+			if err != nil || state.State != "down" || state.Pending != nil {
+				t.Fatalf("status after rollback: %+v, %v", state, err)
+			}
+		})
+	}
+}
 
 func (failingProbe) Probe(context.Context, string) error { return errors.New("no response within 15s") }
 

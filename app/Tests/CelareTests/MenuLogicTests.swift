@@ -74,6 +74,44 @@ struct MenuLogicTests {
         #expect(model.busy == nil && model.error == nil)
     }
 
+    @Test func fullTunnelIsOptInAndNeverWinsAutomaticSelection() throws {
+        let json = #"""
+        [
+          {"name":"VPS","source":"config","protocol":"continuity","address":"192.0.2.1","port":8443,"fullTunnel":true},
+          {"name":"Home","source":"config","protocol":"continuity","address":"192.0.2.2","port":8443,"fullTunnel":false},
+          {"name":"Old","source":"config","protocol":"continuity","address":"192.0.2.3","port":8443}
+        ]
+        """#
+        let model = AppModel(cli: CLI(binary: URL(fileURLWithPath: "/nonexistent")))
+        model.nodes = try JSONDecoder.celare.decode([NodeView].self, from: Data(json.utf8))
+        #expect(model.nodes.map(\.fullTunnel) == [true, false, nil])
+        #expect(!model.needsNodeChoice)
+        model.latency["VPS"] = TestResult(node: "VPS", ok: true, latencyMs: 1, error: nil)
+        #expect(model.connectTarget == nil)
+        model.latency["Home"] = model.latency["VPS"]
+        #expect(model.connectTarget == nil)
+        model.latency["Old"] = TestResult(node: "Old", ok: true, latencyMs: 50, error: nil)
+        #expect(model.connectTarget == "Old")
+        model.latency["Home"] = TestResult(node: "Home", ok: true, latencyMs: 20, error: nil)
+        #expect(model.connectTarget == "Home")
+        model.tunnel = tunnel(last: "VPS")
+        #expect(model.connectTarget == "VPS")
+    }
+
+    @Test func onlyFullTunnelNeedsAnExplicitChoiceBeforeFirstConnect() async {
+        let model = AppModel(cli: CLI(binary: URL(fileURLWithPath: "/nonexistent")))
+        model.nodes = [NodeView(name: "VPS", source: "config", protocol: "continuity", address: "192.0.2.1",
+                                port: 8443, transport: nil, security: nil, fullTunnel: true)]
+        model.tunnel = tunnel(last: nil)
+        #expect(model.connectTarget == nil)
+        #expect(model.needsNodeChoice)
+        await model.connect()
+        #expect(!model.waitingForNode && model.chosen == nil && model.error == nil)
+        await model.choose("VPS")
+        #expect(model.connectTarget == "VPS")
+        #expect(!model.needsNodeChoice && model.error == nil)
+    }
+
     @Test func linkNodesComeFirstAndSpeedSortPutsSilentNodesLast() {
         let model = AppModel(cli: CLI(binary: URL(fileURLWithPath: "/nonexistent")))
         model.nodes = [node("main/slow", sub: "main"), node("home"), node("main/dead", sub: "main"),

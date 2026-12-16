@@ -38,6 +38,9 @@ cli:
 	lipo -create -output $(DIST)/celare $(DIST)/celare-arm64 $(DIST)/celare-amd64
 	rm $(DIST)/celare-arm64 $(DIST)/celare-amd64
 	codesign --force --sign - $(DIST)/celare
+	lipo "$(DIST)/celare" -verify_arch arm64
+	lipo "$(DIST)/celare" -verify_arch x86_64
+	codesign --verify --strict --all-architectures "$(DIST)/celare"
 
 app: cli
 	cd app && swift build $(SDK_FLAGS) -c release --arch arm64 --arch x86_64
@@ -53,6 +56,10 @@ app: cli
 	cp app/AppIcon.icns $(APP)/Contents/Resources/AppIcon.icns
 	sed 's/VERSION/$(VERSION)/g' app/Info.plist > $(APP)/Contents/Info.plist
 	codesign --force --sign - $(APP)
+	lipo "$(APP)/Contents/MacOS/Celare" -verify_arch arm64
+	lipo "$(APP)/Contents/MacOS/Celare" -verify_arch x86_64
+	cmp "$(DIST)/celare" "$(APP)/Contents/Resources/celare"
+	codesign --verify --strict --all-architectures "$(APP)"
 
 release: app
 	cd $(DIST) && ditto -c -k --keepParent Celare.app Celare-$(VERSION).zip

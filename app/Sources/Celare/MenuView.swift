@@ -4,6 +4,7 @@ struct MenuView: View {
     @Bindable var model: AppModel
     /// False for snapshots: don't start polling the daemon.
     var live = true
+    var openContinuity: () -> Void = {}
     @ViewState private var adding = false
     @ViewState private var input = ""
     @ViewState private var filter = ""
@@ -41,7 +42,11 @@ struct MenuView: View {
         // The window is kept between openings; becoming key is the menu opening.
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { note in
             guard live, let window = fitter.window, note.object as? NSWindow === window else { return }
-            Task { await model.measureIfStale() }
+            Task {
+                // Setup can add a profile while Celare is running.
+                await model.refreshNodes()
+                await model.measureIfStale()
+            }
         }
     }
 
@@ -75,18 +80,27 @@ struct MenuView: View {
                 caption("A background service creates the tunnel and sets routes and DNS. Installing it asks for your password once.")
             case .needsNodes:
                 title("Add your first node")
-                caption("Paste the subscription URL your panel gives you, or share links. Several at once work too.")
+                caption("Pair your Linux VPS, or paste a subscription URL or share link.")
             case .broken(let f):
                 title("celare can't run")
                 caption(f.message + (f.hint.map { ". " + $0 } ?? "")).textSelection(.enabled)
             case .ready:
                 // Without its subscription: the list already groups by it.
-                if let name = shownNode {
-                    title(model.nodes.first { $0.name == name }?.shortName ?? name).lineLimit(1)
+                let name = shownNode
+                let node = model.nodes.first { $0.name == name }
+                if let name {
+                    title(node?.shortName ?? name).lineLimit(1)
+                } else if model.needsNodeChoice {
+                    title("Choose a node below")
+                } else if model.nodes.contains(where: { $0.fullTunnel == true }) {
+                    title("First node using global rules")
                 } else {
                     title("First available node")
                 }
                 status
+                if model.needsNodeChoice || node?.fullTunnel == true {
+                    caption(NodeView.fullTunnelHelp)
+                }
             }
         }
     }
@@ -146,7 +160,9 @@ struct MenuView: View {
             Button { Task { await model.installService() } } label: { Label("Install background service", systemImage: "lock") }
                 .buttonStyle(PrimaryBarStyle())
                 .disabled(model.busy != nil)
+            continuityButton.padding(.top, 8)
         case .needsNodes:
+            continuityButton.padding(.bottom, 12)
             addField(prominent: true)
         case .ready:
             if model.connecting != nil {
@@ -166,7 +182,7 @@ struct MenuView: View {
             } else {
                 Button { Task { await model.connect() } } label: { Label("Connect", systemImage: "power") }
                     .buttonStyle(PrimaryBarStyle())
-                    .disabled(model.busy != nil)
+                    .disabled(model.busy != nil || model.needsNodeChoice)
             }
             if model.serviceOutdated {
                 quietNote("The background service is older than this app.", action: "Update") {
@@ -174,6 +190,26 @@ struct MenuView: View {
                 }
             }
         }
+    }
+
+    private func showContinuity() {
+        filter = ""
+        if input.isEmpty { adding = false }
+        fitter.window?.orderOut(nil)
+        openContinuity()
+    }
+
+    private var continuityButton: some View {
+        Button(action: showContinuity) {
+            HStack(spacing: 7) {
+                Image(systemName: "server.rack").foregroundStyle(Palette.blueDot)
+                Text("Set up Continuity…")
+                Spacer()
+                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .buttonStyle(RaisedButtonStyle())
+        .disabled(model.busy != nil)
     }
 
     private func addField(prominent: Bool) -> some View {
@@ -278,7 +314,10 @@ struct MenuView: View {
 
     private var nodes: some View {
         VStack(alignment: .leading, spacing: 4) {
-            if adding { addField(prominent: false).padding(.bottom, 8) }
+            if adding {
+                continuityButton.padding(.bottom, 6)
+                addField(prominent: false).padding(.bottom, 8)
+            }
             if model.nodes.count > 8 { search.padding(.bottom, 2) }
             let groups = model.groups(matching: filter)
             Group {
@@ -371,6 +410,8 @@ struct MenuView: View {
             Spacer(minLength: 4)
             if live {
                 Menu {
+                    Button("Set up Continuity…", action: showContinuity)
+                    Divider()
                     if let history = model.tunnel?.system?.continuity {
                         Menu("Continuity History") {
                             ForEach(history.menuLines, id: \.self) { Text(verbatim: $0) }
@@ -436,6 +477,11 @@ struct MenuView: View {
 final class WindowFitter {
     weak var window: NSWindow?
     private var height: CGFloat = 0
+    private let keepVisible: Bool
+
+    init(keepVisible: Bool = false) {
+        self.keepVisible = keepVisible
+    }
 
     func fit(height: CGFloat) {
         self.height = height
@@ -447,7 +493,12 @@ final class WindowFitter {
         let content = window.contentRect(forFrameRect: window.frame)
         guard abs(content.height - height) > 0.5 else { return }
         let fitted = NSRect(x: content.minX, y: content.maxY - height, width: content.width, height: height)
-        window.setFrame(window.frameRect(forContentRect: fitted), display: true, animate: false)
+        var frame = window.frameRect(forContentRect: fitted)
+        // The setup window can be dragged near the Dock before expanding.
+        if keepVisible, let visible = window.screen?.visibleFrame {
+            frame.origin.y = max(visible.minY, min(frame.minY, visible.maxY - frame.height))
+        }
+        window.setFrame(frame, display: true, animate: false)
     }
 }
 

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Mergemat/celare/internal/config"
+	"github.com/Mergemat/celare/internal/library"
 	"github.com/Mergemat/celare/internal/node"
 )
 
@@ -22,14 +23,31 @@ import (
 // config.toml at the time. Reverting restores a Spec exactly, even if
 // config.toml has been edited since.
 type Spec struct {
-	NodeName string
-	Node     node.Node
-	Default  config.Action
-	Rules    []config.Rule
-	DNS      []string
+	NodeName   string
+	Node       node.Node
+	FullTunnel bool
+	Default    config.Action
+	Rules      []config.Rule
+	DNS        []string
 }
 
-// Tunnel brings a Spec up on the system and takes it down.
+// SpecFor resolves routing once, from the same configuration as the entry.
+// The daemon and isolated probes use this snapshot without editing config.toml.
+func SpecFor(cfg config.Config, e library.Entry) Spec {
+	s := Spec{NodeName: e.Name, Node: e.Node, Default: cfg.Default, Rules: cfg.Rules, DNS: cfg.DNS}
+	if s.Default == "" {
+		s.Default = config.Proxy
+	}
+	if e.FullTunnel && e.Source == "config" && e.Node.Protocol == node.Continuity {
+		s.FullTunnel = true
+		s.Default, s.Rules = config.Proxy, nil
+		s.DNS = append([]string(nil), config.DefaultDNS...)
+	}
+	return s
+}
+
+// Tunnel brings a Spec up on the system and takes it down. Stop detaches
+// the session even if cleanup returns an error.
 type Tunnel interface {
 	Start(Spec) error
 	Stop() error
@@ -61,7 +79,7 @@ const (
 	Pending   State = "pending" // applied, waiting for confirmation
 	Committed State = "committed"
 	Reverted  State = "reverted"
-	Failed    State = "failed" // never took effect
+	Failed    State = "failed" // applying or reverting the change failed
 )
 
 // Request asks for a change. Spec nil means down.
@@ -79,7 +97,8 @@ type Request struct {
 
 // Endpoint is one side of a change; nil means the tunnel is down.
 type Endpoint struct {
-	Node string `json:"node"`
+	Node       string `json:"node"`
+	FullTunnel bool   `json:"fullTunnel,omitempty"`
 }
 
 type Change struct {
@@ -102,10 +121,11 @@ type Change struct {
 
 // TunnelState is the running state.
 type TunnelState struct {
-	State   string    `json:"state"` // "up" or "down"
-	Node    string    `json:"node,omitempty"`
-	Since   time.Time `json:"since"`
-	Pending *Change   `json:"pending,omitempty"`
+	State      string    `json:"state"` // "up" or "down"
+	Node       string    `json:"node,omitempty"`
+	FullTunnel bool      `json:"fullTunnel,omitempty"`
+	Since      time.Time `json:"since"`
+	Pending    *Change   `json:"pending,omitempty"`
 }
 
 // Event is something that happened, in order. Seq only grows.
@@ -165,7 +185,7 @@ func endpoint(s *Spec) *Endpoint {
 	if s == nil {
 		return nil
 	}
-	return &Endpoint{Node: s.NodeName}
+	return &Endpoint{Node: s.NodeName, FullTunnel: s.FullTunnel}
 }
 
 func describe(s *Spec) string {
@@ -211,9 +231,8 @@ func (d *Daemon) Apply(ctx context.Context, r Request) (Change, error) {
 			ErrPending, pending.ID, pending.Action, pending.Deadline.Format(time.RFC3339), pending.ID, pending.ID)
 	}
 
-	if err := d.switchTo(previous, r.Spec); err != nil {
-		c.State, c.Reason = Failed, err.Error()
-		d.settle(c, "change.failed", fmt.Sprintf("%s %s failed: %v", c.Action, describe(r.Spec), err))
+	if err := d.switchTo(r.Spec); err != nil {
+		d.settle(c, Failed, err.Error(), fmt.Sprintf("%s %s failed: %v", c.Action, describe(r.Spec), err))
 		return *c, err
 	}
 	if r.Probe != "" {
@@ -223,11 +242,11 @@ func (d *Daemon) Apply(ctx context.Context, r Request) (Change, error) {
 		err := d.prober.Probe(pctx, r.Probe)
 		cancel()
 		if err != nil {
-			reason := fmt.Sprintf("nothing got through %s (%v, fetching %s)", describe(r.Spec), err, r.Probe)
-			restoreErr := d.switchTo(r.Spec, previous)
-			c.State, c.Reason = Reverted, "traffic check failed: "+reason
-			d.settle(c, "change.reverted", fmt.Sprintf("%s reverted to %s: traffic check failed: %s", c.ID, describe(previous), reason))
-			return *c, errors.Join(fmt.Errorf("%w: %s; reverted to %s", ErrProbeFailed, reason, describe(previous)), restoreErr)
+			probeErr := fmt.Errorf("%w: nothing got through %s (%v, fetching %s)", ErrProbeFailed, describe(r.Spec), err, r.Probe)
+			if err := d.rollback(c, probeErr.Error()); err != nil {
+				return *c, errors.Join(probeErr, err)
+			}
+			return *c, fmt.Errorf("%w; reverted to %s", probeErr, describe(previous))
 		}
 	}
 	if r.ConfirmWithin > 0 {
@@ -237,30 +256,29 @@ func (d *Daemon) Apply(ctx context.Context, r Request) (Change, error) {
 		d.mu.Lock()
 		d.pending = c
 		d.changes = appendCapped(d.changes, c)
-		d.mu.Unlock()
-		d.record("change.pending", c.ID, fmt.Sprintf("%s switched to %s; reverts to %s at %s unless confirmed",
+		d.recordLocked("change.pending", c.ID, fmt.Sprintf("%s switched to %s; reverts to %s at %s unless confirmed",
 			c.ID, describe(r.Spec), describe(previous), deadline.Format(time.RFC3339)))
+		d.mu.Unlock()
 		return *c, nil
 	}
-	c.State = Committed
-	d.settle(c, "change.committed", fmt.Sprintf("%s switched to %s", c.ID, describe(r.Spec)))
+	d.settle(c, Committed, "", fmt.Sprintf("%s switched to %s", c.ID, describe(r.Spec)))
 	return *c, nil
 }
 
-// settle finishes a change that is not pending: stamps it, keeps it in
-// the history, records the event and reports the committed state.
-func (d *Daemon) settle(c *Change, kind, msg string) {
+// Pending changes are already visible in the history. Publish all final
+// fields and the event together so readers never see a partial transition.
+func (d *Daemon) settle(c *Change, state State, reason, msg string) {
 	now := d.clock.Now()
-	c.SettledAt = &now
 	d.mu.Lock()
+	c.State, c.Reason, c.SettledAt = state, reason, &now
 	if d.pending == c {
 		d.pending = nil // already in the history since it became pending
 	} else {
 		d.changes = appendCapped(d.changes, c)
 	}
 	current := d.current
+	d.recordLocked("change."+string(state), c.ID, msg)
 	d.mu.Unlock()
-	d.record(kind, c.ID, msg)
 	if d.OnSettled != nil {
 		d.OnSettled(current)
 	}
@@ -274,25 +292,29 @@ func appendCapped(cs []*Change, c *Change) []*Change {
 	return cs
 }
 
-// switchTo replaces from with to on the system. If to fails to start,
-// from is started again.
-func (d *Daemon) switchTo(from, to *Spec) error {
+// switchTo runs under op. Stop detaches the session before cleanup and
+// Start can take time, so only publish a tunnel after Start succeeds.
+func (d *Daemon) switchTo(to *Spec) error {
+	from := d.Current()
 	if from != nil {
+		d.setCurrent(nil)
 		if err := d.tunnel.Stop(); err != nil {
-			return fmt.Errorf("stop %s: %w", describe(from), err)
+			return fmt.Errorf("stop %s: %w; the tunnel is down", describe(from), err)
 		}
 	}
-	if to != nil {
-		if err := d.tunnel.Start(*to); err != nil {
-			startErr := fmt.Errorf("%w: %s: %v", ErrStartFailed, describe(to), err)
-			if from != nil {
-				if err := d.tunnel.Start(*from); err != nil {
-					d.setCurrent(nil)
-					return fmt.Errorf("%w; restoring %s also failed (%v), so the tunnel is down", startErr, describe(from), err)
-				}
-			}
-			return fmt.Errorf("%w; restored %s", startErr, describe(from))
+	if to == nil {
+		return nil
+	}
+	if err := d.tunnel.Start(*to); err != nil {
+		startErr := fmt.Errorf("%w: %s: %w", ErrStartFailed, describe(to), err)
+		if from == nil {
+			return fmt.Errorf("%w; the tunnel is down", startErr)
 		}
+		if err := d.tunnel.Start(*from); err != nil {
+			return fmt.Errorf("%w; restoring %s also failed (%w), so the tunnel is down", startErr, describe(from), err)
+		}
+		d.setCurrent(from)
+		return fmt.Errorf("%w; restored %s", startErr, describe(from))
 	}
 	d.setCurrent(to)
 	return nil
@@ -313,13 +335,27 @@ func (d *Daemon) expire(c *Change, after time.Duration) {
 	if !still {
 		return
 	}
-	err := d.switchTo(c.to, c.from)
-	c.State = Reverted
-	c.Reason = fmt.Sprintf("not confirmed within %s", after)
-	if err != nil {
-		c.Reason += fmt.Sprintf("; reverting hit errors: %v", err)
+	d.rollback(c, fmt.Sprintf("not confirmed within %s", after))
+}
+
+// An empty reason denotes a manual request. A failed rollback can leave
+// the candidate running or the tunnel down.
+func (d *Daemon) rollback(c *Change, reason string) error {
+	if err := d.switchTo(c.from); err != nil {
+		err = fmt.Errorf("rollback to %s failed: %w", describe(c.from), err)
+		detail := err.Error()
+		if reason != "" {
+			detail = reason + "; " + detail
+		}
+		d.settle(c, Failed, detail, c.ID+" "+detail)
+		return err
 	}
-	d.settle(c, "change.reverted", fmt.Sprintf("%s reverted to %s: %s", c.ID, describe(c.from), c.Reason))
+	if reason == "" {
+		d.settle(c, Reverted, "reverted on request", fmt.Sprintf("%s reverted to %s on request", c.ID, describe(c.from)))
+	} else {
+		d.settle(c, Reverted, reason, fmt.Sprintf("%s reverted to %s: %s", c.ID, describe(c.from), reason))
+	}
+	return nil
 }
 
 // resolvePending finds the change id names (empty: the pending one) and
@@ -352,9 +388,13 @@ func (d *Daemon) Confirm(id string) (Change, error) {
 	if err != nil {
 		return Change{}, err
 	}
+	// A restart can lose a provisional tunnel. Leave its rollback timer
+	// armed instead of committing a connection that no longer exists.
+	if c.to != nil && d.Current() == nil {
+		return Change{}, fmt.Errorf("%w: cannot confirm %s because the tunnel is down; rollback is still pending", ErrStartFailed, c.ID)
+	}
 	c.stop()
-	c.State = Committed
-	d.settle(c, "change.committed", fmt.Sprintf("%s confirmed; %s kept", c.ID, describe(c.to)))
+	d.settle(c, Committed, "", fmt.Sprintf("%s confirmed; %s kept", c.ID, describe(c.to)))
 	return *c, nil
 }
 
@@ -367,12 +407,7 @@ func (d *Daemon) Revert(id string) (Change, error) {
 		return Change{}, err
 	}
 	c.stop()
-	err = d.switchTo(c.to, c.from)
-	c.State, c.Reason = Reverted, "reverted on request"
-	if err != nil {
-		c.Reason += fmt.Sprintf("; reverting hit errors: %v", err)
-	}
-	d.settle(c, "change.reverted", fmt.Sprintf("%s reverted to %s on request", c.ID, describe(c.from)))
+	err = d.rollback(c, "")
 	return *c, err
 }
 
@@ -387,7 +422,7 @@ func (d *Daemon) Restart(reason string, needed func() bool) error {
 	if current == nil || !needed() {
 		return nil
 	}
-	if err := d.switchTo(current, current); err != nil {
+	if err := d.switchTo(current); err != nil {
 		d.record("tunnel.restarted", "", fmt.Sprintf("restarting %s (%s) failed: %v", describe(current), reason, err))
 		return err
 	}
@@ -405,6 +440,10 @@ func (d *Daemon) Current() *Spec {
 func (d *Daemon) record(kind, change, msg string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.recordLocked(kind, change, msg)
+}
+
+func (d *Daemon) recordLocked(kind, change, msg string) {
 	d.seq++
 	d.events = append(d.events, Event{Seq: d.seq, Time: d.clock.Now(), Kind: kind, Change: change, Message: msg})
 	if len(d.events) > keepEvents {
@@ -418,6 +457,7 @@ func (d *Daemon) Tunnel() TunnelState {
 	st := TunnelState{State: "down", Since: d.since}
 	if d.current != nil {
 		st.State, st.Node = "up", d.current.NodeName
+		st.FullTunnel = d.current.FullTunnel
 	}
 	if d.pending != nil {
 		p := *d.pending

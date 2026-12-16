@@ -81,19 +81,25 @@ final class AppModel {
         return nodes.isEmpty ? .needsNodes : .ready
     }
 
-    /// What Connect connects to: the node picked in the list, else the
-    /// last node, else the only node there is, else the fastest one
-    /// measured. With no target, Connect takes the first working node.
+    /// A picked or previously used node can reconnect. Automatic choices
+    /// must respect global rules, even if only one node is available.
     var connectTarget: String? {
         if let chosen, nodes.contains(where: { $0.name == chosen }) { return chosen }
         if let last = tunnel?.lastNode, nodes.contains(where: { $0.name == last }) { return last }
-        if nodes.count == 1 { return nodes[0].name }
+        if nodes.count == 1 && nodes[0].fullTunnel != true { return nodes[0].name }
         return fastest?.node
     }
 
-    /// The quickest node that answered the last test.
+    var needsNodeChoice: Bool {
+        !nodes.isEmpty && nodes.allSatisfy { $0.fullTunnel == true } && connectTarget == nil
+    }
+
+    /// The quickest eligible node that answered the last test.
     var fastest: TestResult? {
-        nodes.compactMap { latency[$0.name] }.filter(\.ok).min { ($0.latencyMs ?? .max) < ($1.latencyMs ?? .max) }
+        nodes.compactMap { node -> TestResult? in
+            guard node.fullTunnel != true, let result = latency[node.name], result.node == node.name, result.ok else { return nil }
+            return result
+        }.min { ($0.latencyMs ?? .max) < ($1.latencyMs ?? .max) }
     }
 
     /// After the app is updated the running daemon is still the old one
@@ -265,6 +271,7 @@ final class AppModel {
     func connect(_ node: String? = nil) async {
         guard busy == nil, !nodes.isEmpty else { return }
         guard let target = node ?? connectTarget else {
+            guard !needsNodeChoice else { return }
             waitingForNode = true
             await testNodes()
             return
@@ -323,12 +330,17 @@ final class AppModel {
         if nodes.contains(where: { $0.name == name }) { latency[name] = result }
 
         guard waitingForNode else { return }
-        if let target = connectTarget {
+        if let target = fastest?.node {
             await connect(target)
         } else if testingNodes.isEmpty {
             waitingForNode = false
-            error = CLI.Failure(code: "no_working_node", message: "No node answered",
-                                hint: "Update your subscriptions, or add another node.")
+            if nodes.contains(where: { $0.fullTunnel == true }) {
+                error = CLI.Failure(code: "no_working_node", message: "No node using global rules answered",
+                                    hint: "Full tunnel nodes skip global rules and require manual selection.")
+            } else {
+                error = CLI.Failure(code: "no_working_node", message: "No node answered",
+                                    hint: "Update your subscriptions, or add another node.")
+            }
         }
     }
 

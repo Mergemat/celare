@@ -19,11 +19,18 @@ var (
 
 // AddNode appends a [[node]] table.
 func AddNode(path string, n NodeEntry) error {
+	fields := []string{"name = " + quote(n.Name), "link = " + quote(n.Link)}
+	if n.FullTunnel {
+		if _, err := n.Parse(); err != nil {
+			return err
+		}
+		fields = append(fields, "full_tunnel = true")
+	}
 	return edit(path, func(lines []string) ([]string, error) {
 		if _, _, ok := findTable(lines, "node", n.Name); ok {
 			return nil, fmt.Errorf("a node named %q already exists; pick another name or remove it with `celare nodes remove %s`", n.Name, n.Name)
 		}
-		return appendTable(lines, "[[node]]", "name = "+quote(n.Name), "link = "+quote(n.Link)), nil
+		return appendTable(lines, "[[node]]", fields...), nil
 	})
 }
 

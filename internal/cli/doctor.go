@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Mergemat/celare/internal/library"
 	"github.com/Mergemat/celare/internal/netconf"
 	"github.com/Mergemat/celare/internal/node"
 	"github.com/Mergemat/celare/internal/system"
@@ -34,6 +35,19 @@ func (a *app) doctorCmd() *cobra.Command {
 			}
 
 			cfg, err := a.loadConfig()
+			tunnel, tunnelErr := a.client().Tunnel(cmd.Context())
+			e := library.Entry{Node: node.Node{Address: "1.1.1.1", Port: 443}}
+			if tunnelErr == nil && err == nil {
+				selected := tunnel.Node
+				if selected == "" {
+					selected = tunnel.LastNode
+				}
+				if selected != "" {
+					if resolved, resolveErr := a.library().ResolveEntry(cfg, selected); resolveErr == nil {
+						e = resolved
+					}
+				}
+			}
 			switch {
 			case err != nil:
 				detail := err.Error()
@@ -57,13 +71,12 @@ func (a *app) doctorCmd() *cobra.Command {
 						add("subscription "+s.Name, "ok", fmt.Sprintf("%d nodes", info.Nodes), "")
 					}
 				}
-				if usesGeo(cfg) && !geoFilesPresent(a.env.ConfigDir) {
+				if !e.FullTunnel && usesGeo(cfg) && !geoFilesPresent(a.env.ConfigDir) {
 					add("geo lists", "fail", "rules use geosite:/geoip: but the lists are missing", "run `celare rules geo-update`")
 				}
 			}
 
 			svc := a.serviceStatus(cmd.Context())
-			tunnel, tunnelErr := a.client().Tunnel(cmd.Context())
 			switch {
 			case !svc.Installed:
 				add("daemon", "fail", "not installed", "run `celare service install`")
@@ -81,7 +94,7 @@ func (a *app) doctorCmd() *cobra.Command {
 				} else {
 					add("tunnel", "ok", fmt.Sprintf("%s carries traffic: exit IP %s, %d ms", tunnel.Node, ip, latency.Milliseconds()), "")
 				}
-				if tunnel.System != nil && tunnel.System.Interface != "" {
+				if !tunnel.FullTunnel && tunnel.System != nil && tunnel.System.Interface != "" {
 					if routes, err := system.DefaultRoutes(); err == nil {
 						iface := tunnel.System.Interface
 						for _, missing := range system.MissingScopedDefaults(routes, iface) {
@@ -101,26 +114,14 @@ func (a *app) doctorCmd() *cobra.Command {
 			if tunnelErr == nil && tunnel.System != nil {
 				ours = tunnel.System.Tun
 			}
-			n := node.Node{Address: "1.1.1.1", Port: 443}
-			selected := ""
-			if tunnelErr == nil {
-				selected = tunnel.Node
-				if selected == "" {
-					selected = tunnel.LastNode
-				}
-			}
-			if selected != "" {
-				if resolved, err := a.library().Resolve(cfg, selected); err == nil {
-					n = resolved
-				}
-			}
-			n, up, err := t.ResolveUpstream(n, ours)
+			n, up, err := t.ResolveUpstream(e.Node, ours)
 			if err != nil {
 				add("network", "fail", err.Error(), "connect Wi-Fi or Ethernet")
 			} else {
 				add("network", "ok", fmt.Sprintf("celare's traffic leaves by %s", up.Interface), "")
 				if n.Protocol == node.Continuity {
-					core, err := a.openProbe(n, up.Interface)
+					e.Node = n
+					core, err := a.openProbe(cfg, e, up.Interface)
 					if err != nil {
 						add("upstream", "fail", err.Error(), "verify the packet core, gateway policy and device certificates")
 					} else {

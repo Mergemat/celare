@@ -91,6 +91,10 @@ func (n Node) Redacted() Node {
 	hide(&n.UUID)
 	hide(&n.Obfs.Password)
 	hide(&n.WireGuard.PrivateKey)
+	// Omit opaque JSON entirely. It can contain credentials at any depth,
+	// and config render expects valid JSON when either field is present.
+	n.Finalmask = ""
+	n.Transport.Extra = ""
 	return n
 }
 

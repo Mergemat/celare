@@ -26,9 +26,10 @@ type Library struct {
 
 // Entry is one addressable node.
 type Entry struct {
-	Name   string    `json:"name"`
-	Source string    `json:"source"` // "config" or "subscription:<name>"
-	Node   node.Node `json:"-"`
+	Name       string    `json:"name"`
+	Source     string    `json:"source"` // "config" or "subscription:<name>"
+	Node       node.Node `json:"-"`
+	FullTunnel bool      `json:"fullTunnel,omitempty"`
 }
 
 // SubscriptionInfo is the metadata kept next to a subscription's links.
@@ -120,11 +121,11 @@ func (l Library) SubscriptionInfo(name string) (SubscriptionInfo, bool) {
 func (l Library) Nodes(cfg config.Config) ([]Entry, error) {
 	var out []Entry
 	for _, n := range cfg.Nodes {
-		parsed, err := node.ParseLink(n.Link)
+		parsed, err := n.Parse()
 		if err != nil {
 			return nil, fmt.Errorf("node %q in config.toml: %w", n.Name, err)
 		}
-		out = append(out, Entry{Name: n.Name, Source: "config", Node: parsed})
+		out = append(out, Entry{Name: n.Name, Source: "config", Node: parsed, FullTunnel: n.FullTunnel})
 	}
 	for _, sub := range cfg.Subscriptions {
 		b, err := os.ReadFile(filepath.Join(l.subDir(), sub.Name+".txt"))
@@ -153,16 +154,22 @@ func (l Library) Nodes(cfg config.Config) ([]Entry, error) {
 
 // Resolve finds a node by its listed name.
 func (l Library) Resolve(cfg config.Config, name string) (node.Node, error) {
+	e, err := l.ResolveEntry(cfg, name)
+	return e.Node, err
+}
+
+// ResolveEntry keeps the local policy associated with the selected name.
+func (l Library) ResolveEntry(cfg config.Config, name string) (Entry, error) {
 	entries, err := l.Nodes(cfg)
 	if err != nil {
-		return node.Node{}, err
+		return Entry{}, err
 	}
 	for _, e := range entries {
 		if e.Name == name {
-			return e.Node, nil
+			return e, nil
 		}
 	}
-	return node.Node{}, fmt.Errorf("no node named %q; run `celare nodes list` for the names", name)
+	return Entry{}, fmt.Errorf("no node named %q; run `celare nodes list` for the names", name)
 }
 
 // linksOf returns the body as plain newline-separated links, decoding

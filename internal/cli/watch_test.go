@@ -53,6 +53,32 @@ type noProbe struct{}
 
 func (noProbe) Probe(context.Context, string) error { return nil }
 
+func TestWatchContinuityAcrossAddressFamilies(t *testing.T) {
+	n, err := node.ParseLink("continuity://laptop@[2001:db8::1]:8443?alt=192.0.2.10:8443")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tunnel := &system.Tunnel{
+		Routes: func() ([]netconf.Route, error) {
+			return []netconf.Route{
+				{Interface: "utun4", Gateway: "fe80::1", IPv6: true},
+				{Interface: "en2", Gateway: "192.168.1.1"},
+			}, nil
+		},
+		Lookup: func(string) ([]net.IP, error) { t.Fatal("looked up a hostname during network change"); return nil, nil },
+	}
+	if next, err := watchedInterface(tunnel, n, "utun4", n.Address); err != nil || next != "en2" {
+		t.Fatalf("lost IPv6, expected the remaining IPv4 uplink, got %q %v", next, err)
+	}
+	n.Packet.Alternate = ""
+	if _, err := watchedInterface(tunnel, n, "utun4", n.Address); err == nil {
+		t.Fatal("chose a route through the tunnel or a different family without a configured gateway")
+	}
+	if next, err := watchedInterface(tunnel, node.Node{Address: "name.test"}, "utun4", "192.0.2.10"); err != nil || next != "en2" {
+		t.Fatalf("lost pinned route: %q %v", next, err)
+	}
+}
+
 // A crashed engine leaves the tunnel up on paper but carrying nothing;
 // the service must bring it back without being asked, and must not
 // mistake a disconnect for a crash.

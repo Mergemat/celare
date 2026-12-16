@@ -202,14 +202,20 @@ func (s *Server) createChange(w http.ResponseWriter, r *http.Request) {
 		if c.ID != "" {
 			e.Change = &c
 		}
-		if errors.Is(err, daemon.ErrProbeFailed) && s.Diagnose != nil && spec != nil {
-			e.Hint = s.Diagnose(r.Context(), spec)
+		if errors.Is(err, daemon.ErrProbeFailed) {
+			if c.State == daemon.Failed {
+				e.Hint = rollbackHint
+			} else if s.Diagnose != nil && spec != nil {
+				e.Hint = s.Diagnose(r.Context(), spec)
+			}
 		}
 		fail(w, e)
 		return
 	}
 	reply(w, c)
 }
+
+const rollbackHint = "Rollback failed. Check `celare status` before sending traffic."
 
 func (s *Server) settle(op func(id string) (daemon.Change, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -219,7 +225,14 @@ func (s *Server) settle(op func(id string) (daemon.Change, error)) http.HandlerF
 		}
 		c, err := op(id)
 		if err != nil {
-			fail(w, daemonError(err))
+			e := daemonError(err)
+			if c.ID != "" {
+				e.Change = &c
+				if c.State == daemon.Failed {
+					e.Hint = rollbackHint
+				}
+			}
+			fail(w, e)
 			return
 		}
 		reply(w, c)
@@ -239,15 +252,12 @@ func (s *Server) spec(name string) (*daemon.Spec, *Error) {
 	if problems := cfg.Check(); len(problems) > 0 {
 		return nil, &Error{Code: "config_invalid", Message: "config.toml has problems", Problems: problems, Hint: "fix them and run `celare config check`"}
 	}
-	n, err := library.Library{Dir: s.ConfigDir}.Resolve(cfg, name)
+	e, err := library.Library{Dir: s.ConfigDir}.ResolveEntry(cfg, name)
 	if err != nil {
 		return nil, &Error{Code: "node_not_found", Message: fmt.Sprintf("no node named %q", name), Hint: "run `celare nodes list` for the names"}
 	}
-	def := cfg.Default
-	if def == "" {
-		def = config.Proxy
-	}
-	return &daemon.Spec{NodeName: name, Node: n, Default: def, Rules: cfg.Rules, DNS: cfg.DNS}, nil
+	spec := daemon.SpecFor(cfg, e)
+	return &spec, nil
 }
 
 func (s *Server) tunnel() Tunnel {
@@ -273,7 +283,7 @@ func daemonError(err error) *Error {
 	case errors.Is(err, daemon.ErrNotFound):
 		return &Error{Code: "change_not_found", Message: msg}
 	case errors.Is(err, daemon.ErrProbeFailed):
-		return &Error{Code: "probe_failed", Message: msg, Hint: "the previous tunnel is back; try another node or `celare nodes test`"}
+		return &Error{Code: "probe_failed", Message: msg, Hint: "check `celare status` or try `celare nodes test`"}
 	case errors.Is(err, daemon.ErrStartFailed):
 		return &Error{Code: "start_failed", Message: msg, Hint: "run `celare doctor`"}
 	default:

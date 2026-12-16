@@ -79,6 +79,33 @@ struct NodeTestsTests {
         #expect(model.error == nil)
     }
 
+    @Test func firstFullTunnelReplyWaitsForANodeUsingGlobalRules() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let model = AppModel(cli: fixture.cli)
+        let full = NodeView(name: "fast", source: "config", protocol: "continuity", address: "192.0.2.1",
+                            port: 8443, transport: nil, security: nil, fullTunnel: true)
+        model.nodes = [full, node("delayed")]
+        let task = Task { await model.connect() }
+        for _ in 0..<500 {
+            if model.latency["fast"] != nil { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(model.latency["fast"]?.ok == true)
+        #expect(model.waitingForNode && model.chosen == nil)
+        try Data().write(to: fixture.directory.appendingPathComponent("release"))
+        await task.value
+        #expect(model.chosen == "delayed")
+        #expect(!model.waitingForNode && model.error == nil)
+
+        model.chosen = nil
+        model.nodes = [full, node("broken")]
+        await model.connect()
+        #expect(model.chosen == nil && !model.waitingForNode)
+        #expect(model.error?.code == "no_working_node")
+        #expect(model.error?.hint?.contains("global rules") == true)
+    }
+
     @Test func downloadTestKeepsLatencyAndSelectionSeparate() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }

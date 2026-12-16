@@ -53,7 +53,7 @@ func (a *app) nodesBenchCmd() *cobra.Command {
 			if repeat < 1 || repeat > 100 || size < 1 || size > 1<<30 || timeout <= 0 {
 				return usageError{fmt.Errorf("use 1–100 rounds, 1–1073741824 bytes and a positive timeout")}
 			}
-			entries, err := a.entries()
+			entries, cfg, err := a.entries()
 			if err != nil {
 				return err
 			}
@@ -88,9 +88,11 @@ func (a *app) nodesBenchCmd() *cobra.Command {
 					b.Node = es[i].Name
 					var r probe.Result
 					if sessions[i] == nil {
-						n, up, err := (&system.Tunnel{}).ResolveUpstream(es[i].Node, ours)
+						e := es[i]
+						n, up, err := (&system.Tunnel{}).ResolveUpstream(e.Node, ours)
 						if err == nil {
-							sessions[i], err = a.openProbe(n, up.Interface)
+							e.Node = n
+							sessions[i], err = a.openProbe(cfg, e, up.Interface)
 						}
 						if err != nil {
 							r.Error = err.Error()

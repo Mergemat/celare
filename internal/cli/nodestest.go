@@ -33,7 +33,7 @@ leaving by the same path celare's tunnel uses: the system's current route
 out for the server's IP family. Needs no daemon
 and doesn't touch the running tunnel.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			es, err := a.entries()
+			es, cfg, err := a.entries()
 			if err != nil {
 				return err
 			}
@@ -63,7 +63,8 @@ and doesn't touch the running tunnel.`,
 						results[i] = testResult{Node: e.Name, Result: probe.Result{Error: err.Error()}}
 						return
 					}
-					session, err := a.openProbe(n, up.Interface)
+					e.Node = n
+					session, err := a.openProbe(cfg, e, up.Interface)
 					if err != nil {
 						results[i] = testResult{Node: e.Name, Interface: up.Interface, Result: probe.Result{Error: err.Error()}}
 						return
@@ -119,19 +120,11 @@ func pick(es []library.Entry, names []string) ([]library.Entry, error) {
 	return out, nil
 }
 
-func (a *app) openProbe(n node.Node, iface string) (*probe.Session, error) {
-	if n.Protocol != node.Continuity {
-		return probe.Open(n, iface)
+func (a *app) openProbe(cfg config.Config, e library.Entry, iface string) (*probe.Session, error) {
+	if e.Node.Protocol != node.Continuity {
+		return probe.Open(e.Node, iface)
 	}
-	cfg, err := a.loadConfig()
-	if err != nil {
-		return nil, err
-	}
-	def := cfg.Default
-	if def == "" {
-		def = config.Proxy
-	}
-	p, err := system.OpenPacketProbe(daemon.Spec{Node: n, Default: def, Rules: cfg.Rules, DNS: cfg.DNS}, iface, a.env.ConfigDir)
+	p, err := system.OpenPacketProbe(daemon.SpecFor(cfg, e), iface, a.env.ConfigDir)
 	if err != nil {
 		return nil, err
 	}

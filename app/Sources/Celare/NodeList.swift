@@ -90,6 +90,9 @@ struct NodeRow: View {
                 Text(node.shortName).font(.system(size: 12.5, weight: .medium)).lineLimit(1)
                     // A node that didn't answer is one to skip, not an error.
                     .foregroundStyle(result?.ok == false ? AnyShapeStyle(.tertiary) : AnyShapeStyle(.primary))
+                if node.fullTunnel == true {
+                    Text("Full tunnel").font(.system(size: 10.5, weight: .medium)).foregroundStyle(.secondary).fixedSize()
+                }
                 Spacer(minLength: 6)
                 trailing
             }
@@ -147,6 +150,10 @@ struct NodeRow: View {
 
     private var tooltip: String {
         var lines = [node.name, node.summary, "\(node.address):\(node.port)"]
+        if node.fullTunnel == true {
+            lines.append(NodeView.fullTunnelHelp)
+            lines.append("Other nodes keep their saved settings.")
+        }
         if let download = model.downloads[node] {
             lines.append("Last download · \(download.summary)")
             if let error = download.samples.compactMap(\.error).first { lines.append(error) }

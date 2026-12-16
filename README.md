@@ -1,6 +1,6 @@
 # celare
 
-A macOS VPN client for VLESS, VMess, Trojan, Shadowsocks, Hysteria2, MASQUE and WireGuard that your agents can drive. [celare.omarov.sh](https://celare.omarov.sh)
+A macOS VPN client for VLESS, VMess, Trojan, Shadowsocks, Hysteria2, MASQUE, WireGuard and Continuity that your agents can drive. [celare.omarov.sh](https://celare.omarov.sh)
 
 ## Install
 
@@ -31,17 +31,16 @@ manually. Its process manages the physical uplink and stays outside Celare.
 
 ## Use your own VPS
 
-With Celare 0.3.0 or later, a Mac can pair with a [Continuity gateway](https://github.com/Mergemat/continuity).
-Use a Linux VPS with root SSH access and allow TCP and UDP on 8443. Replace `YOUR_VPS` with your SSH host.
+Choose **+ → Set up Continuity**. Enter your VPS IP or SSH alias and click **Pair VPS**.
+Celare uses Homebrew to install [Continuity](https://github.com/Mergemat/continuity), pairs this Mac
+over SSH and tests **My VPS**. Your current connection stays active until you select the new profile.
 
-```sh
-brew install mergemat/tap/continuity
-continuity setup root@YOUR_VPS --all-ports
-```
+Use a Linux VPS with root SSH access and allow TCP and UDP on 8443.
+Under **Advanced**, choose **All public ports** for apps beyond web browsing.
+If you have split rules, **Use separate routing** skips every global rule, including blocks,
+only while this profile is selected. Other profiles keep their settings.
 
-Setup tests **My VPS** without switching your VPN. Selecting it in Celare while connected switches immediately.
-This experimental profile needs a separate core and a configuration without split rules.
-[Setup and rollback](https://github.com/Mergemat/continuity/blob/v0.1.0/INSTALL.md) · [Advanced settings](docs/continuity.md)
+[Setup and rollback](docs/continuity.md) · [What a provider can see](https://github.com/Mergemat/continuity/blob/main/PRIVACY.md)
 
 ## Compare nodes
 
