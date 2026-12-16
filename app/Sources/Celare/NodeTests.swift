@@ -38,6 +38,7 @@ extension CLI {
 }
 
 struct DownloadResult: Decodable, Sendable {
+    static let sampleBytes = 1_000_000
     let node: String
     let success: Int
     let medianMbps: Double
@@ -52,6 +53,32 @@ struct DownloadResult: Decodable, Sendable {
     struct Sample: Decodable, Sendable {
         let error: String?
         var ok: Bool? = nil
+        var bytes: Int? = nil
+        var timedOut: Bool? = nil
+        var status: Int? = nil
+    }
+
+    /// Only show structured progress from the fixed-size comparison.
+    /// Never put raw transport errors or URLs into comparison help.
+    var comparisonDetails: String {
+        var lines = [String]()
+        for (index, sample) in samples.enumerated() where sample.ok == false {
+            let label = "Download \(index + 1)"
+            if let bytes = sample.bytes, bytes > 0, bytes < Self.sampleBytes {
+                let outcome = sample.timedOut == true ? "timed out" : "stopped"
+                lines.append("\(label) \(outcome) after \(bytes.formatted()) of \(Self.sampleBytes.formatted()) bytes.")
+            } else if sample.timedOut == true {
+                if sample.status == 200 && (sample.bytes ?? 0) == 0 {
+                    lines.append("\(label) timed out before the first file byte.")
+                } else {
+                    lines.append("\(label) timed out.")
+                }
+            } else {
+                lines.append("\(label) failed.")
+            }
+        }
+        if success > 0 { lines.append("Speed is the median of completed downloads.") }
+        return lines.joined(separator: "\n")
     }
 
     var rate: String {
@@ -70,8 +97,8 @@ extension CLI {
     func downloadTest(_ name: String) async throws -> DownloadResult {
         struct Results: Decodable, Sendable { let results: [DownloadResult] }
         let response: Results = try await run([
-            "nodes", "bench", "--url", "https://speed.cloudflare.com/__down?bytes=1000000",
-            "--bytes", "1000000", "--repeat", "3", "--", name,
+            "nodes", "bench", "--url", "https://speed.cloudflare.com/__down?bytes=\(DownloadResult.sampleBytes)",
+            "--bytes", String(DownloadResult.sampleBytes), "--repeat", "3", "--", name,
         ])
         guard let result = response.results.first, result.node == name else {
             throw Failure(code: "empty", message: "No download result for \(name)", hint: nil)
@@ -127,8 +154,8 @@ extension CLI {
         // Each profile keeps its own isolated engine for all three requests.
         let names = pair.nodes.map(\.name)
         let arguments = [
-            "nodes", "bench", "--url", "https://speed.cloudflare.com/__down?bytes=1000000",
-            "--bytes", "1000000", "--repeat", "3", "--reuse-engine", "--require-active-first", "--",
+            "nodes", "bench", "--url", "https://speed.cloudflare.com/__down?bytes=\(DownloadResult.sampleBytes)",
+            "--bytes", String(DownloadResult.sampleBytes), "--repeat", "3", "--reuse-engine", "--require-active-first", "--",
         ] + names
         let response = try await withTaskCancellationHandler {
             try await Self.waitForCommand {

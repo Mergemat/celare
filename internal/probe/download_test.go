@@ -2,7 +2,8 @@ package probe
 
 import (
 	"context"
-	"github.com/Mergemat/celare/internal/node"
+	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -11,12 +12,11 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
+
+	"github.com/Mergemat/celare/internal/node"
 )
-
-type stalled struct{}
-
-func (stalled) Read([]byte) (int, error) { return 0, context.DeadlineExceeded }
 
 func TestDownload(t *testing.T) {
 	for _, tc := range []struct {
@@ -32,16 +32,40 @@ func TestDownload(t *testing.T) {
 		{200, "gzip", strings.NewReader("123"), 0, false},
 		{302, "", strings.NewReader("123"), 0, false},
 		{500, "", strings.NewReader("123"), 0, false},
-		{200, "", io.MultiReader(strings.NewReader("12"), stalled{}), 2, false},
 	} {
 		resp := &http.Response{
 			StatusCode: tc.code,
 			Header:     http.Header{"Content-Encoding": []string{tc.encoding}},
 			Body:       io.NopCloser(tc.body),
 		}
-		res := readDownload(resp, 3, time.Now().Add(-time.Second), time.Second)
-		if res.OK != tc.ok || res.Bytes != tc.bytes || (res.Error == "") != tc.ok || (res.Mbps > 0) != tc.ok {
+		res := readDownload(resp, 3, time.Now().Add(-time.Second))
+		if res.OK != tc.ok || res.TimedOut || res.Bytes != tc.bytes || (res.Error == "") != tc.ok || (res.Mbps > 0) != tc.ok {
 			t.Errorf("unexpected result %+v", res)
+		}
+	}
+}
+
+func TestDownloadReadFailure(t *testing.T) {
+	for _, tc := range []struct {
+		data    string
+		err     error
+		timeout bool
+		want    string
+	}{
+		{"", context.DeadlineExceeded, true, "download timed out after 0 of 3 bytes"},
+		{"12", fmt.Errorf("private: %w", context.DeadlineExceeded), true, "download timed out after 2 of 3 bytes"},
+		{"12", fmt.Errorf("private: %w", context.Canceled), false, "download cancelled after 2 of 3 bytes"},
+		{"12", io.ErrUnexpectedEOF, false, "the server closed the connection after 2 of 3 bytes"},
+		{"12", errors.New("private body error"), false, "download interrupted after 2 of 3 bytes"},
+		// An exact count still requires a clean end of the response.
+		{"123", context.DeadlineExceeded, true, "download timed out"},
+	} {
+		body := io.MultiReader(strings.NewReader(tc.data), iotest.ErrReader(tc.err))
+		resp := &http.Response{StatusCode: 200, Body: io.NopCloser(body)}
+		res := readDownload(resp, 3, time.Now().Add(-time.Second))
+		if res.OK || res.Mbps != 0 || res.Status != 200 || res.Bytes != int64(len(tc.data)) || res.LatencyMs < 1000 ||
+			res.TimedOut != tc.timeout || res.Error != tc.want {
+			t.Errorf("%q, %v: got %+v", tc.data, tc.err, res)
 		}
 	}
 }

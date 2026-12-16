@@ -139,6 +139,25 @@ struct DownloadComparisonTests {
         #expect(m.comparison == nil)
     }
 
+    @Test func comparisonHelpDistinguishesPartialReadsFromSilence() throws {
+        let data = Data(#"""
+        {"node":"Test","success":0,"medianMbps":0,"samples":[
+          {"ok":false,"status":200,"timedOut":true,"bytes":234567,"error":"private.example"},
+          {"ok":false,"status":200,"timedOut":true},
+          {"ok":false,"status":200,"bytes":4444}
+        ]}
+        """#.utf8)
+        let result = try JSONDecoder().decode(DownloadResult.self, from: data)
+        let lines = result.comparisonDetails.components(separatedBy: "\n")
+        try #require(lines.count == 3)
+        #expect(lines[0] == "Download 1 timed out after \(234567.formatted()) of \(1_000_000.formatted()) bytes.")
+        #expect(lines[1].contains("before the first file byte"))
+        #expect(lines[2].contains("stopped after \(4444.formatted())"))
+        #expect(!result.comparisonDetails.contains("private.example"))
+        #expect(!result.comparisonDetails.contains("median"))
+        #expect(result.summary == "0/3 complete")
+    }
+
     @Test func cancellingBeforeLaunchSkipsTheComparison() async throws {
         let f = try ContinuitySetupTests.Fixture()
         defer { f.clean() }

@@ -46,7 +46,8 @@ struct DownloadComparisonView: View {
                     }
                     .font(.system(size: 12).monospacedDigit())
                     .accessibilityElement(children: .combine)
-                    .help(result.node + "\n" + result.summary + "\nMedian of successful downloads through this saved profile")
+                    .accessibilityHint(Text(verbatim: result.comparisonDetails))
+                    .help(result.node + "\n" + result.summary + "\n" + result.comparisonDetails)
                 }
             }
         }

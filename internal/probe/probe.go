@@ -154,7 +154,7 @@ func (s *Session) fetch(ctx context.Context, target string, timeout time.Duratio
 	defer resp.Body.Close()
 	if size > 0 {
 		headers := time.Since(start).Milliseconds()
-		result := readDownload(resp, size, start, timeout)
+		result := readDownload(resp, size, start)
 		result.HeadersMs = headers
 		return result
 	}
@@ -164,7 +164,7 @@ func (s *Session) fetch(ctx context.Context, target string, timeout time.Duratio
 	return Result{OK: true, Status: resp.StatusCode, LatencyMs: time.Since(start).Milliseconds()}
 }
 
-func readDownload(resp *http.Response, size int64, start time.Time, timeout time.Duration) Result {
+func readDownload(resp *http.Response, size int64, start time.Time) Result {
 	result := Result{Status: resp.StatusCode, LatencyMs: time.Since(start).Milliseconds()}
 	if resp.StatusCode != http.StatusOK {
 		result.Error = fmt.Sprintf("unexpected HTTP status %d", resp.StatusCode)
@@ -179,7 +179,22 @@ func readDownload(resp *http.Response, size int64, start time.Time, timeout time
 	result.LatencyMs = elapsed.Milliseconds()
 	result.Bytes = count
 	if err != nil {
-		result.Error = Explain(err, timeout)
+		// Headers arrived. Keep progress even on a timeout, and never
+		// expose arbitrary response data from a body reader's error.
+		switch {
+		case errors.Is(err, context.Canceled):
+			result.Error = "download cancelled"
+		case timedOut(err):
+			result.TimedOut = true
+			result.Error = "download timed out"
+		case errors.Is(err, io.ErrUnexpectedEOF):
+			result.Error = "the server closed the connection"
+		default:
+			result.Error = "download interrupted"
+		}
+		if count < size {
+			result.Error += fmt.Sprintf(" after %d of %d bytes", count, size)
+		}
 		return result
 	}
 	if count != size {

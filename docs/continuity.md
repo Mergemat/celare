@@ -37,6 +37,7 @@ Celare 0.4.7. Each profile makes three requests through a private engine.
 The test contacts both gateways directly, outside the active VPN. Only
 the test downloads use those engines. Compare how many finished before
 looking at the median rate. **Cancel** stops the comparison.
+Hover over a result to see how much data arrived before a download stopped.
 
 Clicking a profile switches immediately and can interrupt open connections.
 For a timed switch, right-click a profile that uses your rules, choose
