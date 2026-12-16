@@ -74,3 +74,30 @@ func TestNodesListContinuityExpiry(t *testing.T) {
 		t.Fatalf("bad certificate must only omit its deadline: %s", env.Data)
 	}
 }
+
+func TestNodesListIncludesSecondEndpointOnlyOnPairedNode(t *testing.T) {
+	h := newHarness(t)
+	link := strings.Replace(fullLink, "?stream", "?alt=%5B2001%3Adb8%3A%3A4%5D%3A8443&stream", 1)
+	if code, env := h.runJSON("nodes", "add", link); code != 0 {
+		t.Fatal(env.Error)
+	}
+	code, env := h.runJSON("nodes", "list")
+	var rows []struct{ Name, ContinuityAlternate string }
+	if code != 0 || json.Unmarshal(env.Data, &rows) != nil || len(rows) != 3 || strings.Contains(string(env.Data), "private-device") {
+		t.Fatal("bad node list or exposed device ID")
+	}
+	found := false
+	for _, row := range rows {
+		if row.Name == "Gateway" {
+			found = true
+			if row.ContinuityAlternate != "[2001:db8::4]:8443" {
+				t.Fatal("missing alternate address")
+			}
+		} else if row.ContinuityAlternate != "" {
+			t.Fatal("alternate exposed on unrelated node")
+		}
+	}
+	if !found {
+		t.Fatal("missing gateway")
+	}
+}

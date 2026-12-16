@@ -66,6 +66,59 @@ struct ContinuitySetupTests {
         #expect(f.read("invoked") == nil)
     }
 
+    @Test func secondAddressNeedsOnePublicIPOfEachFamily() async throws {
+        let f = try Fixture()
+        defer { f.clean() }
+        try f.helper("touch called", version: "0.2.4")
+        for (first, other) in [("vps", "2001:db8::2"), ("192.0.2.1", "198.51.100.3"),
+                               ("2001:db8::2", "::ffff:192.0.2.1"), ("192.0.2.1", "fd00::1"),
+                               ("192.0.2.1", "[2001:db8::2]:8443"), ("192.0.2.1", "fe80::1%en0"),
+                               ("192.0.2.1", "--full-tunnel"), ("192.0.2.1", "2001:db8::2\n"),
+                               ("192.0.2.1", "::"), ("10.1.2.3", "2001:db8::2"),
+                               ("2001:db8::2", "100.64.0.1"), ("192.0.2.1", "ff02::1"),
+                               ("192.0.2.1", "2001:1ff::1"), ("192.0.2.1", "2002::1"),
+                               ("192.0.2.1", "64:ff9b::ffff:1"), ("2001:db8::2", "198.19.255.255"),
+                               ("2001:db8::2", "192.0.0.9"), ("2001:db8::2", "192.88.99.1")] {
+            do {
+                try await f.runner.run(target: first, name: "My VPS", port: 8443, allPorts: false,
+                                       fullTunnel: false, alternate: other) { _ in }
+                Issue.record("Accepted \(first) with \(other)")
+            } catch let error as CLI.Failure {
+                #expect(error.code == "invalid_target" || error.code == "invalid_alternate")
+            }
+        }
+        #expect(!FileManager.default.fileExists(atPath: f.directory.appendingPathComponent("called").path))
+    }
+
+    @Test func secondAddressRequiresANewHelperBeforeRunningSetup() async throws {
+        let f = try Fixture()
+        defer { f.clean() }
+        try f.helper("echo 'old' > args", version: "0.2.3")
+        #expect(ContinuitySetup.supported("0.2.3"))
+        #expect(!ContinuitySetup.supported("0.2.3", dualStack: true))
+        #expect(ContinuitySetup.supported("0.2.4", dualStack: true))
+        try f.script("brew", "echo \"$*\" > operation\n/bin/mv replacement continuity")
+        try f.helper("printf '%s\\n' \"$@\" > args\necho '[ready]'", version: "0.2.4", file: "replacement")
+        try await f.runner.run(target: "root@[2001:db8::2]", name: "Home", port: 9443, allPorts: true,
+                               fullTunnel: false, alternate: "192.0.2.1") { _ in }
+        #expect(f.read("operation") == "upgrade mergemat/tap/continuity\n")
+        #expect(f.read("args") == "setup\nroot@[2001:db8::2]\n--name\nHome\n--port\n9443\n--alternate\n192.0.2.1\n--all-ports\n--yes\n--app\n")
+    }
+
+    @Test func secondAddressSurvivesInteractiveRetry() async throws {
+        let f = try Fixture()
+        defer { f.clean() }
+        try f.helper("echo '[error:ssh_failed]'\nexit 1", version: "0.2.4")
+        do {
+            try await f.runner.run(target: "192.0.2.1", name: "Home", port: 8443,
+                                   allPorts: false, fullTunnel: false, alternate: "2001:db8::2") { _ in }
+            Issue.record("Expected an SSH error")
+        } catch let error as CLI.Failure { #expect(error.code == "ssh_failed") }
+        let command = try f.runner.terminalCommand(target: "192.0.2.1", name: "Home", port: 8443,
+                                                  allPorts: false, fullTunnel: false, alternate: "2001:db8::2")
+        #expect(command.contains("'--alternate' '2001:db8::2'"))
+    }
+
     @Test func setupUsesValidatedArgumentsAndBoundedProgress() async throws {
         let f = try Fixture()
         defer { f.clean() }
@@ -82,7 +135,7 @@ struct ContinuitySetupTests {
             echo '[4/4]'
             echo '[ready]'
             """)
-        #expect(!f.runner.needsHomebrewInstall && f.runner.canInstall)
+        #expect(!f.runner.needsHomebrewInstall(dualStack: false) && f.runner.canInstall(dualStack: false))
         var updates = [String]()
         try await f.runner.run(target: "root@[2001:db8::1]", name: "My VPS", port: 9443,
                                allPorts: true, fullTunnel: true) { updates.append($0) }
@@ -127,7 +180,7 @@ struct ContinuitySetupTests {
         for old in [false, true] {
             let f = try Fixture()
             defer { f.clean() }
-            #expect(f.runner.needsHomebrewInstall && !f.runner.canInstall)
+            #expect(f.runner.needsHomebrewInstall(dualStack: false) && !f.runner.canInstall(dualStack: false))
             if old {
                 let cellar = f.directory.appendingPathComponent("Cellar/continuity/0.1.0/bin", isDirectory: true)
                 try FileManager.default.createDirectory(at: cellar, withIntermediateDirectories: true)
@@ -137,7 +190,7 @@ struct ContinuitySetupTests {
             }
             try f.script("brew", "echo \"$*\" > operation\n/bin/mv replacement continuity")
             try f.helper("printf '%s\\n' \"$@\" > args\necho '[ready]'", file: "replacement")
-            #expect(f.runner.needsHomebrewInstall && f.runner.canInstall)
+            #expect(f.runner.needsHomebrewInstall(dualStack: false) && f.runner.canInstall(dualStack: false))
             try await f.runner.run(target: "test", name: "Home", port: 8443, allPorts: false, fullTunnel: false) { _ in }
             #expect(f.read("operation") == (old ? "upgrade" : "install") + " mergemat/tap/continuity\n")
             #expect(f.read("args") == "setup\ntest\n--name\nHome\n--port\n8443\n--yes\n--app\n")

@@ -50,14 +50,19 @@ type nodeView struct {
 	Transport           string     `json:"transport,omitempty"`
 	Security            string     `json:"security,omitempty"`
 	FullTunnel          bool       `json:"fullTunnel,omitempty"`
+	ContinuityAlternate string     `json:"continuityAlternate,omitempty"`
 	ContinuityExpiresAt *time.Time `json:"continuityExpiresAt,omitempty"`
 }
 
 func viewOf(e library.Entry) nodeView {
-	return nodeView{
+	v := nodeView{
 		Name: e.Name, Source: e.Source, Protocol: e.Node.Protocol, Address: e.Node.Address, Port: e.Node.Port,
 		Transport: e.Node.Transport.Type, Security: e.Node.Security.Type, FullTunnel: e.FullTunnel,
 	}
+	if e.Node.Protocol == node.Continuity {
+		v.ContinuityAlternate = e.Node.Packet.Alternate
+	}
+	return v
 }
 
 func (a *app) nodesCmd() *cobra.Command {

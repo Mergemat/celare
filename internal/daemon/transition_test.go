@@ -340,6 +340,45 @@ func TestEngineDeathPrecedesWatcherAndRollback(t *testing.T) {
 	}
 }
 
+func TestFailedReconnectKeepsOriginalRecovery(t *testing.T) {
+	for _, attached := range []bool{false, true} {
+		tun := &observedTunnel{}
+		d := daemon.New(tun, &fakeClock{}, nil)
+		saved := spec("saved")
+		saved.Node.Protocol = node.Continuity
+		saved.Node.Packet.Alternate = "[2001:db8::1]:8443"
+		if attached {
+			connect(t, d, daemon.Request{Action: daemon.Connect, Spec: saved})
+			tun.exited = true
+		}
+		tun.failFor = saved.NodeName
+		if !attached {
+			if err := d.Resume(t.Context(), saved); !errors.Is(err, daemon.ErrStartFailed) {
+				t.Fatal(err)
+			}
+		}
+		if d.Recovery() != saved {
+			t.Fatal("fixture is not recovering")
+		}
+		changed := *saved
+		changed.Node.Packet.Alternate = "[2001:db8::2]:8443"
+		var persisted *daemon.Spec
+		d.OnSettled = func(s *daemon.Spec) { persisted = s }
+		c, err := d.Apply(t.Context(), daemon.Request{Action: daemon.Connect, Spec: &changed, ConfirmWithin: time.Minute})
+		if !errors.Is(err, daemon.ErrStartFailed) || c.State != daemon.Failed || d.Current() != nil || d.Recovery() != saved || persisted != saved || d.Tunnel().Pending != nil {
+			t.Fatalf("attached=%t: failed switch erased or replaced the committed target, %v, %+v", attached, err, d.Tunnel())
+		}
+		tun.failFor = ""
+		if err := d.Restart("online", func() bool { return d.Recovery() == saved }); err != nil || d.Current() != saved {
+			t.Fatal("failed to resume original snapshot", err)
+		}
+		connect(t, d, daemon.Request{Action: daemon.Disconnect})
+		if d.Recovery() != nil || persisted != nil {
+			t.Fatal("disconnect did not cancel recovery")
+		}
+	}
+}
+
 func TestFailedNewConnectionDoesNotAuthorizeRecovery(t *testing.T) {
 	d, tun, _ := newDaemon(t)
 	tun.failFor = "broken"

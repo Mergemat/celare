@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"time"
@@ -61,6 +62,19 @@ func checkContinuityIdentity(configDir string, n node.Node, owner uint32, now ti
 		}
 		if now.Before(cert.NotBefore) {
 			return fmt.Errorf("Continuity %s certificate is not valid yet. Check the clock on the Mac and gateway", role)
+		}
+		// A healthy primary can otherwise conceal a broken alternate until
+		// the next handoff. Check both IPs before stopping a working VPN.
+		if role == "gateway" {
+			if cert.VerifyHostname(n.Address) != nil {
+				return errors.New("Continuity gateway certificate does not cover the configured IP. Check the saved pairing")
+			}
+			if n.Packet.Alternate != "" {
+				alt, err := netip.ParseAddrPort(n.Packet.Alternate)
+				if err != nil || cert.VerifyHostname(alt.Addr().String()) != nil {
+					return errors.New("Continuity gateway certificate does not cover the alternate IP. Check the saved pairing")
+				}
+			}
 		}
 		return nil
 	})

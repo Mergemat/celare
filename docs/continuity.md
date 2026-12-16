@@ -18,6 +18,14 @@ copy a private key. The final HTTPS test leaves your current tunnel in place.
 
 Click anywhere on **Advanced** to change access, routing or the gateway port.
 **Web only** grants TCP 80/443 and UDP 443. Choose **All public ports** for other apps.
+
+**Second IP** is optional. For a new gateway with a public IPv4 and IPv6,
+enter one IP in the VPS field and the other under Advanced. Continuity 0.2.4
+or later verifies both addresses on the server, then pairs both on the
+same port. Allow TCP and UDP on both addresses. One profile can keep
+working when a network loses a route to one family. Setup never adds a
+second IP to an existing gateway or replaces its credentials.
+
 Selecting a profile while connected switches the VPN immediately. For a timed rollback, use
 `celare connect "My VPS" --confirm 60s`. Check your apps and run `celare confirm ID`
 with the returned ID to keep the connection. A tunnel change can briefly expose

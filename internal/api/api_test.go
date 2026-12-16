@@ -346,6 +346,14 @@ func TestResumeOfflinePreservesRequestUntilDisconnect(t *testing.T) {
 	if err := json.Unmarshal(state.Body.Bytes(), &got); err != nil || got.State != "down" || got.Node != "" || !got.Recovering || got.LastNode != "osaka" {
 		t.Fatalf("incorrect recovery status: %s, %v", state.Body, err)
 	}
+	// A failed explicit reconnect while still offline must not persist
+	// a disconnect or replace the original in-memory snapshot.
+	original := srv.Daemon.Recovery()
+	retry := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(retry, httptest.NewRequest("POST", "/v1/changes", strings.NewReader(`{"action":"connect","node":"osaka"}`)))
+	if !strings.Contains(retry.Body.String(), "start_failed") || srv.Daemon.Recovery() != original {
+		t.Fatalf("lost offline retry: %s", retry.Body)
+	}
 	again := restart(&offlineTunnel{})
 	if err := again.Resume(t.Context()); !errors.Is(err, daemon.ErrStartFailed) || again.Daemon.Recovery() == nil {
 		t.Fatalf("lost committed profile on reboot: %v", err)

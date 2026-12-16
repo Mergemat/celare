@@ -238,6 +238,12 @@ func printChange(w io.Writer, c daemon.Change) {
 }
 
 func printDiff(w io.Writer, d daemon.Diff) {
+	if d.ContinuityPrimaryChanged {
+		fmt.Fprintln(w, "  Continuity primary gateway changed")
+	}
+	if d.ContinuityAlternateChanged {
+		fmt.Fprintln(w, "  Continuity alternate gateway changed")
+	}
 	if udp := d.ContinuityUDP; udp != nil {
 		fmt.Fprintf(w, "  Continuity UDP · %s → %s\n", udp.From, udp.To)
 	}

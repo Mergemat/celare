@@ -53,17 +53,37 @@ struct ContinuityForm: Equatable {
     var target = ""
     var name = "My VPS"
     var port = "8443"
+    var alternate = ""
     var allPorts = false
     var fullTunnel = false
 
     var host: String { target.trimmingCharacters(in: .whitespacesAndNewlines) }
     var profile: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+    var secondIP: String { alternate.trimmingCharacters(in: .whitespacesAndNewlines) }
+    var dualStack: Bool { !secondIP.isEmpty }
+
+    func matchesAddresses(_ node: NodeView) -> Bool {
+        guard dualStack else { return node.continuityAlternate == nil }
+        guard let first = GatewayAddress(target: host), first == GatewayAddress(node.address),
+              let other = GatewayAddress(secondIP), first.isIPv6 != other.isIPv6,
+              let endpoint = node.continuityAlternate else { return false }
+        let suffix = ":\(gatewayPort)"
+        guard endpoint.hasSuffix(suffix) else { return false }
+        let address = String(endpoint.dropLast(suffix.count))
+        if other.isIPv6 {
+            guard address.first == "[", address.last == "]" else { return false }
+            return GatewayAddress(String(address.dropFirst().dropLast())) == other
+        }
+        return GatewayAddress(address) == other
+    }
+
     var gatewayPort: Int { Int(port.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0 }
     var validPort: Bool { (1024...65535).contains(gatewayPort) }
 
     var advancedSummary: String {
         let label = validPort ? String(gatewayPort) : "Invalid port"
-        return "\(label) · \(allPorts ? "All public ports" : "Web only")"
+        let access = allPorts ? "All public ports" : "Web only"
+        return "\(label) · \(access)" + (dualStack ? " · IPv4 + IPv6" : "")
     }
 }
 
@@ -97,11 +117,11 @@ final class ContinuityPairing {
         return false
     }
 
-    var needsInstall: Bool { runner.needsHomebrewInstall }
-    var canInstall: Bool { runner.canInstall }
+    var needsInstall: Bool { runner.needsHomebrewInstall(dualStack: form.dualStack) }
+    var canInstall: Bool { runner.canInstall(dualStack: form.dualStack) }
 
     func fail(_ failure: CLI.Failure) {
-        if ["routing_required", "routing_mismatch", "invalid_port", "profile_taken"].contains(failure.code) {
+        if ["routing_required", "routing_mismatch", "invalid_port", "invalid_alternate", "profile_taken"].contains(failure.code) {
             advanced = true
         }
         stage = .failed(failure)
@@ -118,14 +138,16 @@ final class ContinuityPairing {
             }
             do {
                 try await runner.run(target: request.host, name: request.profile, port: request.gatewayPort,
-                                     allPorts: request.allPorts, fullTunnel: request.fullTunnel) { message in
+                                     allPorts: request.allPorts, fullTunnel: request.fullTunnel,
+                                     alternate: request.secondIP) { message in
                     self.stage = .working(message)
                 }
                 // The profile can change between the helper finishing and
                 // the app reloading it. Confirm what Celare actually read.
                 guard await model.refreshNodes(),
                       let node = model.nodes.first(where: { $0.name == request.profile }),
-                      node.protocol == "continuity", node.port == request.gatewayPort else {
+                      node.protocol == "continuity", node.port == request.gatewayPort,
+                      request.matchesAddresses(node) else {
                     fail(CLI.Failure(code: "profile_unverified", message: "Couldn’t verify the saved profile.",
                                      hint: "Check your profiles in Celare, then retry."))
                     return
@@ -140,7 +162,9 @@ final class ContinuityPairing {
                                  hint: "Installed components may remain. Retry with the same settings to resume."))
             } catch let error as CLI.Failure {
                 // A failed HTTPS test can still leave a usable profile on disk.
-                if error.code == "probe_failed" { await model.refreshNodes() }
+                if ["probe_failed", "no_ipv4_route", "no_ipv6_route", "no_default_route"].contains(error.code) {
+                    await model.refreshNodes()
+                }
                 fail(error)
             } catch {
                 fail(CLI.Failure(code: "setup_failed", message: "Couldn’t pair this Mac.", hint: "Check your VPS and try again."))
@@ -158,7 +182,7 @@ final class ContinuityPairing {
         guard case .failed(let failure) = stage, failure.code == "ssh_failed" else { return }
         do {
             try runner.openTerminal(target: form.host, name: form.profile, port: form.gatewayPort,
-                                    allPorts: form.allPorts, fullTunnel: form.fullTunnel)
+                                    allPorts: form.allPorts, fullTunnel: form.fullTunnel, alternate: form.secondIP)
             stage = .terminal
         } catch let error as CLI.Failure {
             fail(error)
@@ -172,7 +196,7 @@ struct ContinuitySetupView: View {
     @Bindable var pairing: ContinuityPairing
     let close: () -> Void
     @FocusState private var focused: Field?
-    private enum Field { case target, name, port }
+    private enum Field { case target, name, port, alternate }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
@@ -206,6 +230,7 @@ struct ContinuitySetupView: View {
             case "invalid_target": focused = .target
             case "invalid_name": focused = .name
             case "invalid_port": focused = .port
+            case "invalid_alternate": focused = .alternate
             default: break
             }
         }
@@ -285,6 +310,11 @@ struct ContinuitySetupView: View {
                         .help("A TCP and UDP port from 1024 to 65535.")
                 }
                 GridRow {
+                    Text("Second IP").fontWeight(.medium)
+                    input("Second IP", prompt: "Optional · same VPS", text: $pairing.form.alternate, field: .alternate)
+                        .help("For a new gateway, enter a public IPv4 and IPv6 on the same VPS. Both use the gateway port.")
+                }
+                GridRow {
                     Text("Access").fontWeight(.medium)
                     PairingChoice(label: "Access", first: "Web only", second: "All public ports",
                                   firstHint: "TCP ports 80 and 443, and UDP port 443.",
@@ -304,7 +334,7 @@ struct ContinuitySetupView: View {
 
     private var advancedButton: some View {
         Button {
-            if pairing.advanced && focused == .port { focused = nil }
+            if pairing.advanced && (focused == .port || focused == .alternate) { focused = nil }
             pairing.advanced.toggle()
         } label: {
             HStack(spacing: 7) {

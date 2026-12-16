@@ -169,6 +169,7 @@ struct NodeRow: View {
                 lines.append("Last test · \(latency) ms")
             }
         }
+        if let other = node.continuityAlternate { lines.append("Second address · " + other) }
         if node.fullTunnel == true {
             lines.append(NodeView.fullTunnelHelp)
             lines.append("Other nodes keep their saved settings.")

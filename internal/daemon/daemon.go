@@ -275,10 +275,18 @@ func (d *Daemon) apply(ctx context.Context, r Request, resume bool) (Change, err
 		}
 	}
 
+	// A failed manual reconnect during backoff must not cancel the
+	// previous, already committed retry or authorize a changed snapshot.
+	var retry *Spec
+	if resume && previous == nil {
+		retry = r.Spec
+	} else if previous != nil && r.Spec != nil {
+		retry = d.Recovery()
+	}
 	d.setRecovery(nil)
 	if err := d.switchTo(r.Spec); err != nil {
-		if resume && previous == nil && errors.Is(err, ErrStartFailed) {
-			d.setRecovery(r.Spec)
+		if retry != nil && errors.Is(err, ErrStartFailed) && d.Current() == nil {
+			d.setRecovery(retry)
 		}
 		d.settle(c, Failed, err.Error(), fmt.Sprintf("%s %s failed: %v", c.Action, describe(r.Spec), err))
 		return *c, err

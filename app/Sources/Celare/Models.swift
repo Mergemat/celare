@@ -78,6 +78,7 @@ struct NodeView: Decodable, Sendable, Identifiable, Hashable {
     var fullTunnel: Bool?
     /// Earlier of the device and gateway certificate deadlines.
     var continuityExpiresAt: Date?
+    var continuityAlternate: String?
 
     var id: String { name }
 

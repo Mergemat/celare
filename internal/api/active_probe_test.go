@@ -38,7 +38,7 @@ func TestActiveProbeTunnel(t *testing.T) {
 	var last []byte
 	c := &Client{http: &http.Client{Transport: checkTransport(func(r *http.Request) (*http.Response, error) {
 		body, err := io.ReadAll(r.Body)
-		if err != nil || bytes.Contains(body, []byte("sampleSecret")) || bytes.Equal(body, last) {
+		if err != nil || bytes.Contains(body, []byte("sampleSecret")) || bytes.Contains(body, []byte("2001:db8:")) || bytes.Equal(body, last) {
 			t.Fatal("expected a fresh private comparison")
 		}
 		last = body
@@ -92,6 +92,18 @@ func TestActiveProbeTunnel(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(spec, info.Tun)
+	// Keep the comparison bound to the exact alternate on a same-name edit.
+	dual := spec
+	dual.Node = node.Node{Protocol: node.Continuity, Username: "sampleSecret", Address: "192.0.2.1", Port: 8443, Packet: node.PacketOptions{Alternate: "[2001:db8::1]:8443"}}
+	if _, err := d.Apply(t.Context(), daemon.Request{Action: daemon.Connect, Spec: &dual}); err != nil {
+		t.Fatal(err)
+	}
+	check(dual, info.Tun)
+	changed = dual
+	changed.Node.Packet.Alternate = "[2001:db8::2]:8443"
+	check(changed, "")
+	changed.Node.Packet.Alternate = ""
+	check(changed, "")
 	handler = http.NotFoundHandler()
-	check(spec, "")
+	check(dual, "")
 }

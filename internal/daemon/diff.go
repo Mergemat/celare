@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"encoding/json"
+	"net/netip"
 	"slices"
 
 	"github.com/Mergemat/celare/internal/config"
@@ -16,6 +17,10 @@ type Diff struct {
 	Default       *StringDiff `json:"default,omitempty"`
 	DNS           *ListDiff   `json:"dns,omitempty"`
 	Rules         *RulesDiff  `json:"rules,omitempty"`
+
+	// Describe same-profile edits without recording either gateway.
+	ContinuityPrimaryChanged   bool `json:"continuityPrimaryChanged,omitempty"`
+	ContinuityAlternateChanged bool `json:"continuityAlternateChanged,omitempty"`
 }
 
 // StringDiff: "" means none (for Node: the tunnel is down).
@@ -46,6 +51,12 @@ func diffSpecs(from, to *Spec) Diff {
 		return d
 	}
 	if from.Node.Protocol == node.Continuity && to.Node.Protocol == node.Continuity {
+		if from.NodeName == to.NodeName {
+			oldPrimary, oldAlt := continuityGateways(from.Node)
+			newPrimary, newAlt := continuityGateways(to.Node)
+			d.ContinuityPrimaryChanged = oldPrimary != newPrimary
+			d.ContinuityAlternateChanged = oldAlt != newAlt
+		}
 		old, next := continuityUDPMode(from.Node.Packet), continuityUDPMode(to.Node.Packet)
 		if old != next {
 			d.ContinuityUDP = &StringDiff{From: old, To: next}
@@ -59,6 +70,17 @@ func diffSpecs(from, to *Spec) Diff {
 	}
 	d.Rules = diffRules(from.Rules, to.Rules)
 	return d
+}
+
+// Continuity nodes are validated when parsed. Compare literal endpoints
+// so alternate spellings of the same IPv6 address produce no change.
+func continuityGateways(n node.Node) (netip.AddrPort, netip.AddrPort) {
+	ip, _ := netip.ParseAddr(n.Address)
+	var alt netip.AddrPort
+	if n.Packet.Alternate != "" {
+		alt, _ = netip.ParseAddrPort(n.Packet.Alternate)
+	}
+	return netip.AddrPortFrom(ip, uint16(n.Port)), alt
 }
 
 // Compare configured modes only. Keep device identities and gateway

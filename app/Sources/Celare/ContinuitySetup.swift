@@ -29,22 +29,27 @@ struct ContinuitySetup: Sendable {
 
     // The form can inspect Homebrew links without running any code before
     // submission. Always verify the executable itself before starting setup.
-    private static func outdated(_ helper: URL) -> Bool {
+    private static func outdated(_ helper: URL, dualStack: Bool) -> Bool {
         let parts = helper.resolvingSymlinksInPath().pathComponents
         guard let i = parts.lastIndex(of: "Cellar"), parts.count > i + 2, parts[i + 1] == "continuity" else { return false }
-        return !supported(String(parts[i + 2].prefix { $0 != "_" }))
+        return !supported(String(parts[i + 2].prefix { $0 != "_" }), dualStack: dualStack)
     }
 
-    static func supported(_ version: String) -> Bool {
+    static func supported(_ version: String, dualStack: Bool = false) -> Bool {
         guard let match = version.wholeMatch(of: /v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)/),
               let major = Int(match.1), let minor = Int(match.2), let patch = Int(match.3) else { return false }
-        return (major, minor, patch) >= (0, 2, 2)
+        return (major, minor, patch) >= (0, 2, dualStack ? 4 : 2)
     }
 
-    var needsHomebrewInstall: Bool { !executables("continuity").contains { !Self.outdated($0) } }
-    var canInstall: Bool { !needsHomebrewInstall || !executables("brew").isEmpty }
+    func needsHomebrewInstall(dualStack: Bool) -> Bool {
+        !executables("continuity").contains { !Self.outdated($0, dualStack: dualStack) }
+    }
 
-    static func validate(target: String, name: String, port: Int) throws {
+    func canInstall(dualStack: Bool) -> Bool {
+        !needsHomebrewInstall(dualStack: dualStack) || !executables("brew").isEmpty
+    }
+
+    static func validate(target: String, name: String, port: Int, alternate: String = "") throws {
         func validAlias(_ value: String) -> Bool {
             value.wholeMatch(of: /[A-Za-z0-9_][A-Za-z0-9_.-]{0,252}/) != nil
         }
@@ -67,6 +72,16 @@ struct ContinuitySetup: Sendable {
             throw CLI.Failure(code: "invalid_target", message: "Enter an SSH alias, hostname or VPS IP.",
                               hint: "Use a login such as root@server.example with no password or port.")
         }
+        if !alternate.isEmpty {
+            guard let primary = GatewayAddress(target: target) else {
+                throw CLI.Failure(code: "invalid_target", message: "Use the VPS IP to pair two addresses.",
+                                  hint: "Enter the first public IP in place of the SSH alias.")
+            }
+            guard let other = GatewayAddress(alternate), primary.isIPv6 != other.isIPv6 else {
+                throw CLI.Failure(code: "invalid_alternate", message: "Check the second IP.",
+                                  hint: "Use a public IPv4 and IPv6 address on the same VPS.")
+            }
+        }
         let scalars = name.unicodeScalars
         guard (1...48).contains(scalars.count), name.last != " ",
               name.wholeMatch(of: /[\p{L}\p{N}][\p{L}\p{N} ._-]{0,47}/.matchingSemantics(.unicodeScalar)) != nil else {
@@ -78,8 +93,8 @@ struct ContinuitySetup: Sendable {
         }
     }
 
-    private func arguments(target: String, name: String, port: Int, allPorts: Bool, fullTunnel: Bool) throws -> [String] {
-        try Self.validate(target: target, name: name, port: port)
+    private func arguments(target: String, name: String, port: Int, allPorts: Bool, fullTunnel: Bool, alternate: String = "") throws -> [String] {
+        try Self.validate(target: target, name: name, port: port, alternate: alternate)
         guard getuid() != 0, geteuid() != 0 else {
             throw CLI.Failure(code: "root", message: "Run Celare as your regular Mac user.", hint: nil)
         }
@@ -92,6 +107,7 @@ struct ContinuitySetup: Sendable {
             throw CLI.Failure(code: "cli_missing", message: "Couldn’t find Celare’s bundled command.", hint: "Reinstall Celare.")
         }
         var args = ["setup", target, "--name", name, "--port", String(port)]
+        if !alternate.isEmpty { args += ["--alternate", alternate] }
         if allPorts { args.append("--all-ports") }
         if fullTunnel { args.append("--full-tunnel") }
         return args
@@ -102,16 +118,18 @@ struct ContinuitySetup: Sendable {
          "/usr/bin", "/bin", "/usr/sbin", "/sbin"].joined(separator: ":")
     }
 
-    private func verifiedHelper() async throws -> URL? {
+    private func verifiedHelper(dualStack: Bool) async throws -> URL? {
         for helper in executables("continuity") {
             let result = try await execute(helper, ["--version"], timeout: 5)
-            if result.success && result.supported { return helper }
+            if result.success, let version = result.version, Self.supported(version, dualStack: dualStack) {
+                return helper
+            }
         }
         return nil
     }
 
-    private func prepare(progress: @escaping @MainActor @Sendable (String) -> Void) async throws -> URL {
-        if let helper = try await verifiedHelper() { return helper }
+    private func prepare(dualStack: Bool, progress: @escaping @MainActor @Sendable (String) -> Void) async throws -> URL {
+        if let helper = try await verifiedHelper(dualStack: dualStack) { return helper }
         let existing = executables("continuity").map { $0.deletingLastPathComponent() }
         let brews = executables("brew")
         // An Intel installation can coexist with native Apple Silicon Homebrew.
@@ -122,19 +140,19 @@ struct ContinuitySetup: Sendable {
         }
         await progress(owner == nil ? "Installing Continuity…" : "Updating Continuity…")
         let result = try await execute(brew, [owner == nil ? "install" : "upgrade", "mergemat/tap/continuity"], timeout: 600)
-        guard result.success, let installed = try await verifiedHelper() else {
+        guard result.success, let installed = try await verifiedHelper(dualStack: dualStack) else {
             throw CLI.Failure(code: "install_failed", message: "Homebrew couldn’t prepare Continuity.",
-                              hint: "Check that Homebrew can install mergemat/tap/continuity 0.2.2 or later.")
+                              hint: "Check that Homebrew can install Continuity \(dualStack ? "0.2.4" : "0.2.2") or later.")
         }
         return installed
     }
 
-    func run(target: String, name: String, port: Int, allPorts: Bool, fullTunnel: Bool,
+    func run(target: String, name: String, port: Int, allPorts: Bool, fullTunnel: Bool, alternate: String = "",
              progress: @escaping @MainActor @Sendable (String) -> Void) async throws {
         interactiveHelper.withLock { $0 = nil }
-        let args = try arguments(target: target, name: name, port: port, allPorts: allPorts, fullTunnel: fullTunnel)
+        let args = try arguments(target: target, name: name, port: port, allPorts: allPorts, fullTunnel: fullTunnel, alternate: alternate)
         try Task.checkCancellation()
-        let helper = try await prepare(progress: progress)
+        let helper = try await prepare(dualStack: !alternate.isEmpty, progress: progress)
         let result = try await execute(helper, args + ["--yes", "--app"], timeout: 600, progress: progress)
         guard result.success, result.ready, result.error == nil else {
             if result.error == "ssh_failed" { interactiveHelper.withLock { $0 = helper } }
@@ -170,7 +188,7 @@ struct ContinuitySetup: Sendable {
             hint = "Try again and approve the macOS prompt."
         case "profile_taken":
             message = "This profile name is in use."
-            hint = "Same VPS? Match the original SSH address, Gateway port and Access. Use a new name for another VPS."
+            hint = "For this VPS, match the original IPs, Gateway port and Access. Use a new name for a different VPS."
         case "service_outdated":
             message = "Celare’s background service needs an update."
             hint = "When a brief interruption is safe, click Update in the Celare menu, then try again."
@@ -189,7 +207,7 @@ struct ContinuitySetup: Sendable {
 
     private struct Output {
         var success = false
-        var supported = false
+        var version: String?
         var ready = false
         var error: String?
         var stage = 0
@@ -197,7 +215,7 @@ struct ContinuitySetup: Sendable {
         mutating func consume(_ line: String) -> String? {
             ready = line == "[ready]"
             if let match = line.wholeMatch(of: /continuity ([v0-9.]+)(?: \([A-Za-z0-9._-]+\))?/) {
-                supported = ContinuitySetup.supported(String(match.1))
+                version = String(match.1)
             } else if let match = line.wholeMatch(of: /\[error:([a-z][a-z0-9_]{0,31})\]/) {
                 error = String(match.1)
             } else if stage < 4, line == "[\(stage + 1)/4]" || line.hasPrefix("[\(stage + 1)/4] ") {
@@ -283,8 +301,8 @@ struct ContinuitySetup: Sendable {
     // Only the explicit Terminal action uses a shell. Quote every token,
     // including application paths with spaces or apostrophes. Leave both
     // confirmations and host-key verification to the interactive helper.
-    func terminalCommand(target: String, name: String, port: Int, allPorts: Bool, fullTunnel: Bool) throws -> String {
-        let args = try arguments(target: target, name: name, port: port, allPorts: allPorts, fullTunnel: fullTunnel)
+    func terminalCommand(target: String, name: String, port: Int, allPorts: Bool, fullTunnel: Bool, alternate: String = "") throws -> String {
+        let args = try arguments(target: target, name: name, port: port, allPorts: allPorts, fullTunnel: fullTunnel, alternate: alternate)
         guard let helper = interactiveHelper.withLock({ $0 }), executables("continuity").contains(helper) else {
             throw Self.failure("setup_failed")
         }
@@ -293,8 +311,8 @@ struct ContinuitySetup: Sendable {
         return tokens.map { "'" + $0.replacingOccurrences(of: "'", with: "'\\''") + "'" }.joined(separator: " ")
     }
 
-    func openTerminal(target: String, name: String, port: Int, allPorts: Bool, fullTunnel: Bool) throws {
-        let command = try terminalCommand(target: target, name: name, port: port, allPorts: allPorts, fullTunnel: fullTunnel)
+    func openTerminal(target: String, name: String, port: Int, allPorts: Bool, fullTunnel: Bool, alternate: String = "") throws {
+        let command = try terminalCommand(target: target, name: name, port: port, allPorts: allPorts, fullTunnel: fullTunnel, alternate: alternate)
         let fm = FileManager.default
         let directory = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         let script = directory.appendingPathComponent("Continuity.command")

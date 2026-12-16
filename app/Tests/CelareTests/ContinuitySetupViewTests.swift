@@ -11,7 +11,9 @@ struct ContinuitySetupViewTests {
             echo "$*" >> calls
             case "$*" in
                 'nodes list --json')
-                    if [ -f retry ]; then
+                    if [ -f dual ]; then
+                        echo '{"data":[{"name":"My VPS","source":"config","protocol":"continuity","address":"192.0.2.1","port":8443,"continuityAlternate":"[2001:db8::4]:8443"}]}'
+                    elif [ -f retry ]; then
                         echo '{"data":[{"name":"My VPS","source":"config","protocol":"continuity","address":"192.0.2.1","port":8443,"fullTunnel":true}]}'
                     else
                         echo '{"data":[{"name":"My VPS","source":"config","protocol":"continuity","address":"192.0.2.1","port":8443}]}'
@@ -22,6 +24,26 @@ struct ContinuitySetupViewTests {
             """)
         let model = AppModel(cli: CLI(binary: fixture.directory.appendingPathComponent("celare")))
         return ContinuityPairing(model: model, runner: fixture.runner)
+    }
+
+    @Test func verifySavedAddressesAndTheirPort() throws {
+        var form = ContinuityForm()
+        form.target = "root@192.0.2.1"
+        form.alternate = " 2001:db8:0:0::4  "
+        #expect(form.advancedSummary == "8443 · Web only · IPv4 + IPv6")
+        var node = NodeView(name: "My VPS", source: "config", protocol: "continuity", address: "192.0.2.1",
+                            port: 8443, transport: nil, security: nil)
+        #expect(!form.matchesAddresses(node))
+        node.continuityAlternate = "[2001:db8::4]:8443"
+        #expect(form.matchesAddresses(node))
+        node.continuityAlternate = "[2001:db8::4]:9443"
+        #expect(!form.matchesAddresses(node))
+        node.continuityAlternate = "[2001:db8::5]:8443"
+        #expect(!form.matchesAddresses(node))
+        form.alternate = ""
+        #expect(!form.matchesAddresses(node))
+        node.continuityAlternate = nil
+        #expect(form.matchesAddresses(node))
     }
 
     @Test func advancedSummaryReflectsTheCurrentForm() {
@@ -54,6 +76,47 @@ struct ContinuitySetupViewTests {
         #expect(pairing.model.chosen == "Existing")
         #expect(fixture.read("attempts") == "setup vps-alias --name My VPS --port 8443 --yes --app\n")
         #expect(fixture.read("calls") == "nodes list --json\nsubs list --json\n")
+    }
+
+    @Test func dualStackPairingChecksTheSavedEndpointWithoutSelectingIt() async throws {
+        for installSecond in [true, false] {
+            let fixture = try Fixture()
+            defer { fixture.clean() }
+            try fixture.helper((installSecond ? "touch dual\n" : "") + "echo '[ready]'", version: "0.2.4")
+            let pairing = try makePairing(fixture)
+            pairing.model.chosen = "Existing"
+            pairing.form.target = "192.0.2.1"
+            pairing.form.alternate = " 2001:db8::4 "
+            pairing.start()
+            await pairing.task?.value
+            if installSecond {
+                #expect(pairing.stage == .paired)
+            } else if case .failed(let failure) = pairing.stage {
+                #expect(failure.code == "profile_unverified")
+            } else {
+                Issue.record("Missing the second address must fail verification")
+            }
+            #expect(pairing.model.chosen == "Existing")
+            #expect(fixture.read("calls")?.contains("connect") == false)
+        }
+    }
+
+    @Test func missingRouteReloadsTheProfileForTestingLater() async throws {
+        let fixture = try Fixture()
+        defer { fixture.clean() }
+        try fixture.helper("echo '[error:no_ipv6_route]'\nexit 1", version: "0.2.4")
+        let pairing = try makePairing(fixture)
+        pairing.form.target = "2001:db8::4"
+        pairing.model.chosen = "Existing"
+        pairing.start()
+        await pairing.task?.value
+        guard case .failed(let error) = pairing.stage else {
+            Issue.record("Expected a missing route")
+            return
+        }
+        #expect(error.code == "no_ipv6_route" && error.message.contains("IPv6"))
+        #expect(pairing.model.nodes.map(\.name) == ["My VPS"])
+        #expect(pairing.model.chosen == "Existing")
     }
 
     @Test func conflictShowsRoutingWithoutGrantingItAndKeepsErrorsUntilAnEdit() async throws {

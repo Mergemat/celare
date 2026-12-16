@@ -21,14 +21,20 @@ import (
 
 const identityTestDevice = "private-test-device"
 
-func testCertificate(t *testing.T, now time.Time) []byte {
+func testCertificate(t *testing.T, now time.Time, ips ...string) []byte {
 	t.Helper()
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
 	leaf := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour),
-		IPAddresses: []net.IP{net.ParseIP("192.0.2.1")}, KeyUsage: x509.KeyUsageDigitalSignature}
+		KeyUsage: x509.KeyUsageDigitalSignature}
+	if len(ips) == 0 {
+		ips = []string{"192.0.2.1"}
+	}
+	for _, ip := range ips {
+		leaf.IPAddresses = append(leaf.IPAddresses, net.ParseIP(ip))
+	}
 	raw, err := x509.CreateCertificate(rand.Reader, leaf, leaf, pub, priv)
 	if err != nil {
 		t.Fatal(err)
@@ -58,6 +64,31 @@ func savedIdentity(t *testing.T, now time.Time) (string, string, node.Node) {
 		t.Fatal(err)
 	}
 	return cfg, dir, n
+}
+
+func TestContinuityGatewayCoversBothFamilies(t *testing.T) {
+	now := time.Now()
+	cfg, dir, n := savedIdentity(t, now)
+	owner := uint32(os.Geteuid())
+	n.Packet.Alternate = "[2001:db8::1]:8443"
+	for _, reverse := range []bool{false, true} {
+		if reverse {
+			n.Address, n.Packet.Alternate = "2001:db8::1", "192.0.2.1:8443"
+		}
+		for _, ips := range [][]string{{"192.0.2.1"}, {"2001:db8::1"}, {"192.0.2.1", "2001:db8::2"}, {"192.0.2.1", "2001:db8::1"}} {
+			if err := os.WriteFile(filepath.Join(dir, "gateway.pem"), testCertificate(t, now, ips...), 0600); err != nil {
+				t.Fatal(err)
+			}
+			err := checkContinuityIdentity(cfg, n, owner, now)
+			want := len(ips) == 2 && ips[1] == "2001:db8::1"
+			if (err == nil) != want {
+				t.Errorf("reverse=%t, %v: %v", reverse, ips, err)
+			}
+			if err != nil && (strings.Contains(err.Error(), cfg) || strings.Contains(err.Error(), n.Username) || strings.Contains(err.Error(), n.Address) || strings.Contains(err.Error(), "2001:db8:") || strings.Contains(err.Error(), "192.0.2.")) {
+				t.Fatal("sensitive identity in error")
+			}
+		}
+	}
 }
 
 func TestContinuityIdentityPermissions(t *testing.T) {
