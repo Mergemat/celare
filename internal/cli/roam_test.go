@@ -18,10 +18,23 @@ import (
 	"github.com/Mergemat/celare/internal/system"
 )
 
+// A scope repair for the unused family must not reauthenticate the
+// current gateway or disturb a managed tunnel.
+type managedScopeCore struct {
+	*fakeEngine
+	t *testing.T
+}
+
+func (*managedScopeCore) CanRebind() bool { return true }
+func (c *managedScopeCore) Rebind(string, int, string, func() bool) error {
+	c.t.Error("unnecessary rebind")
+	return errors.New("unexpected move")
+}
+
 // Feed the real service watcher simulated macOS route notifications.
 // Zero-index fixtures in uplink_test.go cover conservative restarts.
 func TestWatchContinuityKeepsSession(t *testing.T) {
-	for _, mode := range []string{"full", "rules", "polling", "failed write", "engine exit", "capture lost", "disconnect", "reused interface", "flap", "interface flap", "offline", "offline exit", "single family"} {
+	for _, mode := range []string{"full", "rules", "polling", "failed write", "engine exit", "capture lost", "disconnect", "reused interface", "flap", "interface flap", "offline", "offline exit", "single family", "managed scope failure"} {
 		t.Run(mode, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				ctx, cancel := context.WithCancel(t.Context())
@@ -55,7 +68,7 @@ func TestWatchContinuityKeepsSession(t *testing.T) {
 						if add {
 							if inject {
 								inject = false
-								if mode == "failed write" {
+								if mode == "failed write" || mode == "managed scope failure" {
 									return errors.New("test rejected scope")
 								}
 								if mode == "engine exit" {
@@ -87,6 +100,9 @@ func TestWatchContinuityKeepsSession(t *testing.T) {
 					CanReach: func(string, int, string) error { return nil },
 					StartPacket: func(system.PacketPlan) (system.PacketEngine, error) {
 						e, err := es.start(nil)
+						if mode == "managed scope failure" {
+							return &managedScopeCore{e.(*fakeEngine), t}, err
+						}
 						return e.(*fakeEngine), err
 					},
 				}
@@ -112,6 +128,9 @@ func TestWatchContinuityKeepsSession(t *testing.T) {
 					tun.UplinkHints = nil
 				}
 				real = []netconf.Route{moved}
+				if mode == "managed scope failure" {
+					real = []netconf.Route{v6}
+				}
 				if mode == "interface flap" {
 					real[0].Interface, real[0].Index = "en2", 9
 				}
@@ -140,6 +159,22 @@ func TestWatchContinuityKeepsSession(t *testing.T) {
 				wait(250 * time.Millisecond)
 				check(n.Address, 2, 0)
 				switch mode {
+				case "managed scope failure":
+					wait(350 * time.Millisecond)
+					check(n.Address, 2, 1)
+					real, inject = []netconf.Route{v4, v6}, true
+					hints <- struct{}{}
+					wait(3 * time.Second)
+					check(n.Address, 2, 1)
+					if _, _, _, w := tun.RuntimeInfo(); w != system.UplinkRejected {
+						t.Fatal("missing scope failure warning", w)
+					}
+					wait(8 * time.Second)
+					check(n.Address, 3, 1)
+					if _, _, _, w := tun.RuntimeInfo(); w != "" {
+						t.Fatal("stale scope failure warning", w)
+					}
+					return
 				case "single family":
 					wait(time.Second)
 					assertWarnings(t, d, "uplink_missing")

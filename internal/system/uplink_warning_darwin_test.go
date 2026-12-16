@@ -178,3 +178,84 @@ func TestManagedUplinkWarnings(t *testing.T) {
 		}
 	})
 }
+
+// Legacy cores can report missing routes without control commands. A
+// different gateway on the same adapter still uses ordinary scope repair.
+func TestPassiveContinuityWarning(t *testing.T) {
+	for _, mode := range []string{"legacy", "dual", "other"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				n, err := node.ParseLink("continuity://test@[2001:db8::1]:8443")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if mode == "dual" {
+					n.Packet.Alternate = "192.0.2.10:8443"
+				}
+				if mode == "other" {
+					n = node.Node{Protocol: "trojan", Address: n.Address, Port: 443}
+				}
+				a := netconf.Route{Interface: "en0", Index: 7, Gateway: "fe80::1%en0", IPv6: true, Scoped: true}
+				b := a
+				b.Gateway = "fe80::2%en0"
+				v4 := netconf.Route{Interface: "en0", Index: 7, Gateway: "192.0.2.1", Scoped: true}
+				e := &routedStub{done: make(chan struct{})}
+				defer e.Close()
+				s := &session{Tun: "utun8", Interface: "en0", Address: n.Address, uplink: a, engine: e}
+				tun := simulatedTunnel(t)
+				tun.session = s
+				tun.InspectCapture = func(string) CaptureWarning { return "" }
+				var live []netconf.Route
+				tun.Routes = func() ([]netconf.Route, error) { return live, nil }
+				sample := func(routes ...netconf.Route) {
+					t.Helper()
+					live = routes
+					c, _ := tun.PollUplink(n)
+					if c.refresh || s.refreshPending {
+						t.Fatal("attempted to reauthenticate a legacy core")
+					}
+					if c.session != nil && (!c.repair || !tun.RepairUplink(n, c)) {
+						t.Fatal("unexpected restart")
+					}
+				}
+				check := func(want UplinkWarning) {
+					t.Helper()
+					if _, _, _, got := tun.RuntimeInfo(); got != want {
+						t.Fatalf("got %q want %q", got, want)
+					}
+				}
+				var lost []netconf.Route
+				if mode != "dual" {
+					lost = []netconf.Route{v4}
+				}
+				for _, gap := range []time.Duration{time.Second, 30 * time.Second} {
+					sample(lost...)
+					time.Sleep(350 * time.Millisecond)
+					sample(lost...)
+					check("")
+					time.Sleep(gap)
+					if gap >= 2*time.Second && mode != "other" {
+						check(UplinkUnavailable)
+					} else {
+						check("")
+					}
+					next := b
+					if mode == "dual" {
+						next = v4
+					}
+					if mode == "other" {
+						next = a
+					}
+					sample(next)
+					check("")
+					if routeIdentity(s.uplink) != routeIdentity(next) {
+						t.Fatal("stale default")
+					}
+					sample(a)
+					time.Sleep(10 * time.Second)
+					check("")
+				}
+			})
+		})
+	}
+}

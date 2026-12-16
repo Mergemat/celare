@@ -85,6 +85,7 @@ type session struct {
 	rebind           uplinkController
 	direct           directController
 	retryAfter       time.Time
+	scopeRetryAfter  time.Time
 	uncertain        bool
 	rejectedSince    time.Time
 	missingSince     time.Time

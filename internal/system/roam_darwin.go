@@ -53,12 +53,18 @@ func (t *Tunnel) RepairUplink(n node.Node, change UplinkChange) bool {
 	if !change.repair {
 		return false
 	}
-	if change.refresh && time.Now().Before(next.retryAfter) {
+	// A failed repair of a secondary family must not postpone an
+	// authenticated move if the primary route subsequently disappears.
+	retry := next.retryAfter
+	if !change.refresh {
+		retry = next.scopeRetryAfter
+	}
+	if next.rebind != nil && time.Now().Before(retry) {
 		return true
 	}
-	// A failed refresh must retain capture, including failures while the
-	// kernel is replacing our old scoped default.
-	return t.repairScopes(n, change, next) || change.refresh
+	// A managed session must retain capture even when the only
+	// change is a secondary family returning to the same interface.
+	return t.repairScopes(n, change, next) || next.rebind != nil
 }
 
 func (t *Tunnel) repairScopes(n node.Node, change UplinkChange, next session) bool {
@@ -83,13 +89,22 @@ func (t *Tunnel) repairScopes(n node.Node, change UplinkChange, next session) bo
 		s.ScopedRoutes = owned
 		if commit {
 			s.Address, s.uplink, s.source = next.Address, next.uplink, next.source
+			s.scopeRetryAfter = time.Time{}
+			if !change.missing {
+				s.rejectedSince = time.Time{}
+			}
 			if change.refresh {
 				s.refreshPending = false
-				s.rejectedSince, s.retryAfter = time.Time{}, time.Time{}
+				s.retryAfter = time.Time{}
 			}
-		} else if change.refresh {
-			s.uncertain = next.uncertain
-			s.retryAfter = time.Now().Add(5 * time.Second)
+		} else if next.rebind != nil {
+			retry := time.Now().Add(5 * time.Second)
+			if change.refresh {
+				s.uncertain = next.uncertain
+				s.retryAfter = retry
+			} else {
+				s.scopeRetryAfter = retry
+			}
 			if s.rejectedSince.IsZero() {
 				s.rejectedSince = time.Now()
 			}

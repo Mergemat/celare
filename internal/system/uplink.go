@@ -80,7 +80,9 @@ func (t *Tunnel) pollUplink(n node.Node, watch bool) (UplinkChange, RouteStatus)
 	}
 	// Only the watcher records evidence. Reads inside a route transaction
 	// can see intermediate scopes and must never clear a live warning.
-	if watch && snapshot.rebind != nil {
+	// A missing route also affects legacy Continuity cores. Reporting
+	// that local observation does not require a managed control channel.
+	if watch && n.Protocol == node.Continuity {
 		t.mu.Lock()
 		if t.session == s {
 			s.observeRoute(status, changed)
@@ -215,7 +217,7 @@ func (s *session) observeRoute(status RouteStatus, changed bool) {
 			s.missingConfirmed = true
 		}
 	case RoutePresent:
-		s.refreshPending = s.refreshPending || s.outage()
+		s.refreshPending = s.rebind != nil && (s.refreshPending || s.outage())
 		s.missingSince, s.missingConfirmed = time.Time{}, false
 		if !changed {
 			s.rejectedSince = time.Time{}
