@@ -63,17 +63,35 @@ struct CLI: Sendable {
         return value
     }
 
-    /// Runs `celare service install` as root through the system's admin
-    /// password prompt.
+    // Keep the path out of the script's source. In particular, the app
+    // may be under a folder containing quotes or shell metacharacters.
+    static let installer = """
+    on run argv
+        set programPath to quoted form of (item 1 of argv)
+        set userID to quoted form of (item 2 of argv)
+        do shell script (programPath & " service install --uid " & userID & " --json") with administrator privileges
+    end run
+    """
+
+    var installerArguments: [String] {
+        ["-e", Self.installer, binary.path, String(getuid())]
+    }
+
     func installService() async throws {
-        let command = "'\(binary.path)' service install --uid \(getuid()) --json"
-        let script = "do shell script \"\(command)\" with administrator privileges"
         try await Task.detached {
-            var error: NSDictionary?
-            NSAppleScript(source: script)?.executeAndReturnError(&error)
-            if let error {
-                let message = error[NSAppleScript.errorMessage] as? String ?? "Install failed"
-                throw Failure(code: "install_failed", message: message, hint: nil)
+            let prompt = Process()
+            prompt.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+            prompt.arguments = installerArguments
+            prompt.standardInput = FileHandle.nullDevice
+            prompt.standardOutput = FileHandle.nullDevice
+            prompt.standardError = FileHandle.nullDevice
+            do { try prompt.run() } catch {
+                throw Failure(code: "install_failed", message: "Couldn’t open the administrator prompt.", hint: nil)
+            }
+            prompt.waitUntilExit()
+            guard prompt.terminationReason == .exit, prompt.terminationStatus == 0 else {
+                throw Failure(code: "install_failed", message: "The service update didn’t finish.",
+                              hint: "Try again or run celare service install in Terminal for details.")
             }
         }.value
     }
