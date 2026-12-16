@@ -215,8 +215,8 @@ struct ContinuitySetupView: View {
                 .frame(width: 44, height: 44)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 5) {
-                headline("Pair this Mac with your VPS")
-                detail("Celare installs the gateway over SSH, then tests it without switching your VPN.")
+                headline("Pair your VPS")
+                detail("Install and test a gateway without switching VPNs.")
             }
         }
     }
@@ -320,15 +320,16 @@ struct ContinuitySetupView: View {
             Divider().padding(.bottom, 6)
             let port = pairing.form.validPort ? "port \(pairing.form.gatewayPort)" : "the gateway port"
             Label {
-                detail("Your Linux VPS needs root SSH access. Open \(port) for TCP and UDP on the VPS and at your provider.")
+                detail("Linux VPS · Root SSH · TCP and UDP on \(port)")
+                    .help("Allow TCP and UDP on \(port) in both your VPS and provider firewalls.")
             } icon: { Image(systemName: "server.rack").frame(width: 16) }
             Label {
                 if !pairing.canInstall {
                     detail("Install Homebrew or Continuity, then reopen setup.")
                 } else if pairing.needsInstall {
-                    detail("Homebrew will install or update Continuity. macOS may ask for administrator approval.")
+                    detail("Homebrew installs Continuity. macOS may ask for approval.")
                 } else {
-                    detail("macOS may ask for approval to install the helper.")
+                    detail("macOS may ask to install the helper.")
                 }
             } icon: { Image(systemName: "lock").frame(width: 16) }
         }
@@ -379,10 +380,10 @@ struct ContinuitySetupView: View {
             headline(paired ? "“\(pairing.form.profile)” is ready" : "Finish pairing in Terminal")
             if paired {
                 detail(pairing.model.tunnel?.isUp == true
-                       ? "The HTTPS test passed. Selecting this profile in Celare’s menu switches your active VPN immediately."
-                       : "The HTTPS test passed. Select this profile in Celare’s menu, then click Connect.")
+                       ? "HTTPS passed. Select this profile to switch VPNs immediately."
+                       : "HTTPS passed. Select this profile and click Connect.")
             } else {
-                detail("Follow the SSH prompts in Terminal. When setup finishes, your profile will appear in Celare’s menu.")
+                detail("Sign in over SSH. The profile will appear in Celare.")
             }
             if pairing.model.serviceMissing || pairing.model.serviceOutdated {
                 NoteCard(tint: .orange) {

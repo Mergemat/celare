@@ -89,7 +89,7 @@ struct NodeRow: View {
                 // Under its subscription's heading, so the prefix goes.
                 Text(node.shortName).font(.system(size: 13, weight: chosen ? .semibold : .medium)).lineLimit(1)
                     .foregroundStyle(chosen ? Palette.blue : result?.ok == false ? Palette.muted : Palette.ink)
-                if node.fullTunnel == true {
+                if node.fullTunnel == true && !chosen {
                     Text("Full tunnel").font(.system(size: 10.5, weight: .medium)).foregroundStyle(Palette.muted).fixedSize()
                 }
                 Spacer(minLength: 6)

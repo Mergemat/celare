@@ -8,6 +8,7 @@ struct MenuView: View {
     @ViewState private var adding = false
     @ViewState private var input = ""
     @ViewState private var filter = ""
+    @ViewState private var showingRouting = false
     /// The footer icon under the pointer, named in the footer.
     @ViewState private var hint: String?
     @ViewState private var fitter = WindowFitter()
@@ -105,10 +106,10 @@ struct MenuView: View {
                 Text(" ").font(.system(size: 11.5))
             case .needsService:
                 title("Set up Celare")
-                caption("Allow the background service to manage your VPN and DNS. macOS will ask for approval.")
+                caption("Allow Celare to manage your VPN and DNS.")
             case .needsNodes:
                 title("Add your first VPN")
-                caption("Pair your Linux VPS or paste a link from your provider.")
+                caption("Pair a VPS or paste a link.")
             case .broken(let f):
                 title("celare can't run")
                 caption(f.message + (f.hint.map { ". " + $0 } ?? "")).textSelection(.enabled)
@@ -120,22 +121,50 @@ struct MenuView: View {
                     HStack(alignment: .firstTextBaseline) {
                         title(node?.shortName ?? name).lineLimit(1).help(name)
                         Spacer(minLength: 5)
-                        if let test = model.latency[name], test.ok, let ms = test.latencyMs {
+                        if node?.fullTunnel == true {
+                            routingInfo
+                        } else if let test = model.latency[name], test.ok, let ms = test.latencyMs {
                             Text("\(ms) ms").font(.mono).foregroundStyle(Palette.muted).fixedSize()
                                 .accessibilityLabel("\(ms) milliseconds")
                         }
                     }
                 } else if model.needsNodeChoice {
-                    title("Choose a node below")
+                    HStack(alignment: .firstTextBaseline) {
+                        title("Choose a profile")
+                        Spacer()
+                        routingInfo
+                    }
                 } else if model.nodes.contains(where: { $0.fullTunnel == true }) {
                     title("First node using global rules")
                 } else {
                     title("First available node")
                 }
-                if model.needsNodeChoice || node?.fullTunnel == true {
-                    caption(NodeView.fullTunnelHelp)
-                }
             }
+        }
+    }
+
+    private var routingInfo: some View {
+        Button { showingRouting.toggle() } label: {
+            HStack(spacing: 4) {
+                Text("Rules off").font(.system(size: 11.5, weight: .medium))
+                Image(systemName: "info.circle").font(.system(size: 12))
+            }
+            .foregroundStyle(Palette.blue)
+            .fixedSize()
+        }
+        .buttonStyle(.plain)
+        .help(NodeView.fullTunnelHelp)
+        .accessibilityLabel("Rules off for this profile")
+        .accessibilityHint(NodeView.fullTunnelHelp)
+        .popover(isPresented: $showingRouting, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 5) {
+                Text("Full tunnel").font(.headline)
+                Text(NodeView.fullTunnelHelp)
+                    .font(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(width: 224, alignment: .leading)
+            .padding(14)
         }
     }
 
