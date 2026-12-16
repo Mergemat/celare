@@ -9,6 +9,7 @@ import (
 	stdnet "net"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	xrouter "github.com/xtls/xray-core/app/router"
@@ -167,6 +168,9 @@ func Explain(configJSON []byte, q Query) (Decision, error) {
 // the first such server in config order, and its router matches domains
 // the same way, so a router with one rule per server finds it.
 func resolverFor(configJSON []byte, domain string) (string, error) {
+	// Xray DNS removes the root label before matching, including GeoSite
+	// and regular expressions. Do this before considering a system lookup.
+	domain = strings.TrimSuffix(domain, ".")
 	var cfg struct {
 		DNS struct {
 			Servers []json.RawMessage `json:"servers"`

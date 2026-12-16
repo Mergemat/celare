@@ -6,10 +6,41 @@ import (
 	"net"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/Mergemat/celare/internal/config"
 	"github.com/Mergemat/celare/internal/node"
 )
+
+// A DNS root dot can survive HTTP or TLS sniffing even when the resolver
+// removed it. Keep both spellings in the same rule, with the same tag,
+// ports and network. Pattern expressions retain their original meaning.
+func matchRootDot(domains []string) []string {
+	var out []string
+	for _, expr := range domains {
+		kind, host, ok := strings.Cut(expr, ":")
+		if !ok || (kind != "domain" && kind != "full") {
+			continue
+		}
+		name := strings.TrimSuffix(host, ".")
+		if name == "" || strings.HasPrefix(name, ".") || strings.HasSuffix(name, ".") ||
+			strings.Contains(name, "..") || strings.ContainsAny(name, ": \t\n\r") || net.ParseIP(name) != nil {
+			continue
+		}
+		if out == nil {
+			out = slices.Clone(domains)
+		}
+		if name == host {
+			out = append(out, expr+".")
+		} else {
+			out = append(out, kind+":"+name)
+		}
+	}
+	if out == nil {
+		return domains
+	}
+	return out
+}
 
 // Plan is everything needed to render one complete Xray config.
 type Plan struct {
@@ -213,7 +244,7 @@ func Config(p Plan) ([]byte, error) {
 		// precedes the user's, which would otherwise route its queries
 		// by the server's address.
 		dnsTag := "rule-" + strconv.Itoa(i+1) + "-dns"
-		servers = append(servers, dnsServer{Address: r.DNS, Domains: r.Domains, SkipFallback: true, FinalQuery: true, Tag: dnsTag})
+		servers = append(servers, dnsServer{Address: r.DNS, Domains: matchRootDot(r.Domains), SkipFallback: true, FinalQuery: true, Tag: dnsTag})
 		dnsRules = append(dnsRules, routingRule{RuleTag: dnsTag, InboundTag: []string{dnsTag}, OutboundTag: tag})
 	}
 	for _, s := range p.DNS {
@@ -256,7 +287,7 @@ func Config(p Plan) ([]byte, error) {
 		var parts []routingRule
 		if len(r.Domains) > 0 {
 			part := base
-			part.Domain = r.Domains
+			part.Domain = matchRootDot(r.Domains)
 			parts = append(parts, part)
 		}
 		if len(r.IPs) > 0 {
