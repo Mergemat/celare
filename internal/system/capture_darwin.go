@@ -1,11 +1,13 @@
 package system
 
 import (
+	"encoding/binary"
 	"errors"
 	"net"
 	"net/netip"
 	"slices"
 	"time"
+	"unsafe"
 
 	"golang.org/x/net/route"
 	"golang.org/x/sys/unix"
@@ -35,7 +37,7 @@ func InspectCapture(tun string) CaptureWarning {
 		if err != nil {
 			return nil, err
 		}
-		return route.ParseRIB(route.RIBTypeRoute, b)
+		return parseCaptureRIB(b)
 	})
 	if warning != "" && warning != captureUnknown {
 		return warning
@@ -44,6 +46,42 @@ func InspectCapture(tun string) CaptureWarning {
 		return dns
 	}
 	return warning
+}
+
+// parseCaptureRIB reads only NET_RT_DUMP snapshots. On Darwin the
+// classic x/net parser reads the word at offset 28 as errno. That is
+// rtm_use, a counter that changes on healthy routes. Use Darwin's header
+// layout for errno and keep x/net's compact address and mask decoding.
+func parseCaptureRIB(b []byte) ([]route.Message, error) {
+	const errnoOffset = unsafe.Offsetof(unix.RtMsghdr{}.Errno)
+	var messages []route.Message
+	for len(b) > 0 {
+		if len(b) < unix.SizeofRtMsghdr {
+			return nil, errors.New("incomplete route header")
+		}
+		size := int(binary.NativeEndian.Uint16(b))
+		if size < unix.SizeofRtMsghdr || size > len(b) || b[3] != unix.RTM_GET {
+			return nil, errors.New("invalid route dump record")
+		}
+		row, err := route.ParseRIB(route.RIBTypeRoute, b[:size])
+		if err != nil {
+			return nil, err
+		}
+		if len(row) != 1 {
+			return nil, errors.New("missing route dump record")
+		}
+		m, ok := row[0].(*route.RouteMessage)
+		if !ok {
+			return nil, errors.New("unexpected route dump record")
+		}
+		m.Err = nil
+		if code := binary.NativeEndian.Uint32(b[errnoOffset:]); code != 0 {
+			m.Err = unix.Errno(code)
+		}
+		messages = append(messages, m)
+		b = b[size:]
+	}
+	return messages, nil
 }
 
 func inspectCapture(tun string, ifaces []net.Interface, rib func() ([]route.Message, error)) CaptureWarning {

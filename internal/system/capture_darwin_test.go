@@ -38,7 +38,7 @@ func captureRIB(t *testing.T, compact bool) []route.Message {
 		}
 		all = append(all, b...)
 	}
-	msgs, err := route.ParseRIB(route.RIBTypeRoute, all)
+	msgs, err := parseCaptureRIB(all)
 	if err != nil || len(msgs) != 4 {
 		t.Fatalf("RIB length %d, err %v", len(msgs), err)
 	}
@@ -177,5 +177,33 @@ func TestCaptureVerificationUsesCurrentReading(t *testing.T) {
 	tun.session = nil
 	if tun.VerifyCapture() == nil {
 		t.Fatal("verified a missing session")
+	}
+}
+
+func TestDarwinRouteErrorAndUsage(t *testing.T) {
+	m, err := routeMessage(true, tunnelRoutes("utun7")[0], 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Type = unix.RTM_GET
+	b, err := m.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The Darwin ABI places rtm_errno at 24 and rtm_use at 28.
+	binary.NativeEndian.PutUint32(b[28:], uint32(unix.EHOSTDOWN))
+	second := append([]byte(nil), b...)
+	binary.NativeEndian.PutUint32(second[24:], uint32(unix.ESRCH))
+	rows, err := parseCaptureRIB(append(b, second...))
+	if err != nil || len(rows) != 2 {
+		t.Fatal(err)
+	}
+	if rows[0].(*route.RouteMessage).Err != nil || !errors.Is(rows[1].(*route.RouteMessage).Err, unix.ESRCH) {
+		t.Fatal("usage counter replaced the actual route status")
+	}
+	for _, bad := range [][]byte{b[:2], b[:len(b)-1], make([]byte, unix.SizeofRtMsghdr)} {
+		if _, err := parseCaptureRIB(bad); err == nil {
+			t.Fatal("accepted malformed route")
+		}
 	}
 }
