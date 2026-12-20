@@ -524,6 +524,30 @@ final class AppModel {
         say(delta == 0 ? "Up to date · \(nodes.count) nodes" : "\(delta > 0 ? "+" : "")\(delta) nodes · \(nodes.count) in all")
     }
 
+    func canSaveTransport(for node: NodeView) -> Bool {
+        node.supportsSessionChoice && nodes.contains(node) && phase == .ready
+            && busy == nil && connecting == nil && downloading == nil && testingNodes.isEmpty
+            && !pauseProfileSelection && tunnel?.pending == nil && !serviceOutdated
+    }
+
+    /// Let the CLI verify and save the profile atomically. Saving has no
+    /// effect on the current tunnel, even when editing the selected row.
+    func saveTransport(for node: NodeView, session: Bool) async {
+        guard canSaveTransport(for: node), node.usesSession != session else { return }
+        let mode = session ? "session" : "exchange"
+        busy = "Checking \(session ? "Session" : "Exchange")…"
+        defer { busy = nil }
+        do {
+            _ = try await cli.run(["nodes", "transport", "--", node.name, mode], as: Ignored.self)
+            error = nil
+            latency[node.name] = nil
+            _ = await refreshNodes()
+            say("\(session ? "Session" : "Exchange") saved for the next connection")
+        } catch let failure as CLI.Failure {
+            error = failure
+        } catch {}
+    }
+
     func remove(_ removal: Removal) async {
         self.removal = nil
         busy = "Removing…"

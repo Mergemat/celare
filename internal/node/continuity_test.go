@@ -106,3 +106,21 @@ func TestContinuityUDPStream(t *testing.T) {
 		}
 	}
 }
+
+func TestContinuitySession(t *testing.T) {
+	const prefix = "continuity://test-device@192.0.2.3:8443?"
+	for _, q := range []string{"session=1", "udp=1&session=1", "udp=1&session=1&stream=1&ports=1"} {
+		n, err := ParseLink(prefix + q)
+		if err != nil || !n.Packet.Session {
+			t.Fatal("missing transport", err)
+		}
+		if nodes, _ := ParseSubscription([]byte(prefix + q)); len(nodes) > 0 {
+			t.Fatal("accepted remote device link")
+		}
+	}
+	for _, q := range []string{"session=0", "session=2", "session=1&session=1", "session=1&%73ession=1", "udp=1&retry=1&session=1", "udp=1&session=1&repair=1", "queue=1&session=1"} {
+		if _, err := ParseLink(prefix + q); err == nil {
+			t.Fatal("invalid combination", q)
+		}
+	}
+}

@@ -113,6 +113,12 @@ struct NodeView: Decodable, Sendable, Identifiable, Hashable {
 
     var id: String { name }
 
+    var supportsSessionChoice: Bool {
+        `protocol` == "continuity" && source == "config"
+    }
+
+    var usesSession: Bool { supportsSessionChoice && transport == "session" }
+
     static let fullTunnelHelp = "Full tunnel skips all global rules, including blocks and direct routes. DNS goes through the tunnel to 1.1.1.1."
 }
 
@@ -215,6 +221,7 @@ enum Names {
         case "httpupgrade": "HTTPUpgrade"
         case "kcp", "mkcp": "mKCP"
         case "quic": "QUIC"
+        case "session": "Session"
         default: t
         }
     }

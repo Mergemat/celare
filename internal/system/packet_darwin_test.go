@@ -38,7 +38,7 @@ func simulatedTunnel(t *testing.T) *Tunnel {
 }
 
 func TestPacketUDPOptions(t *testing.T) {
-	for _, opts := range []string{"", "?udp=1", "?udp=1&repair=1", "?udp=1&stream=1", "?udp=1&retry=1"} {
+	for _, opts := range []string{"", "?udp=1", "?udp=1&repair=1", "?udp=1&stream=1", "?udp=1&retry=1", "?session=1", "?session=1&udp=1"} {
 		n, err := node.ParseLink("continuity://test@127.0.0.1:443" + opts)
 		if err != nil {
 			t.Fatal(err)
@@ -46,6 +46,7 @@ func TestPacketUDPOptions(t *testing.T) {
 		plan := PacketPlan{Node: n}
 		cfg := plan.coreConfig(t.TempDir())
 		for key, want := range map[string]bool{
+			"session":    opts == "?session=1" || opts == "?session=1&udp=1",
 			"udp_repair": opts == "?udp=1&repair=1",
 			"udp_stream": opts == "?udp=1&stream=1",
 			"udp_retry":  opts == "?udp=1&retry=1",
@@ -71,6 +72,7 @@ func TestManagedPacketDriver(t *testing.T) {
 	dev := os.NewFile(3, "app-packets")
 	defer dev.Close()
 	var cfg struct {
+		Session          bool `json:"session"`
 		Identity, Remote string
 		Alternate        string `json:"alternate_remote"`
 		Extended         bool   `json:"extended_ports"`
@@ -91,6 +93,9 @@ func TestManagedPacketDriver(t *testing.T) {
 		t.Fatal("requires a local gateway")
 	}
 	opts := "?udp=1&queue=1"
+	if cfg.Session {
+		opts = "?udp=1&session=1"
+	}
 	if cfg.Alternate != "" {
 		other, _, err := net.SplitHostPort(cfg.Alternate)
 		if err != nil || !net.ParseIP(other).IsLoopback() {
@@ -110,7 +115,7 @@ func TestManagedPacketDriver(t *testing.T) {
 	if cfg.UDPStream {
 		opts += "&stream=1"
 	}
-	if os.Getenv("CONTINUITY_PACKET_RETRY") == "1" && !cfg.UDPRetry {
+	if !cfg.Session && os.Getenv("CONTINUITY_PACKET_RETRY") == "1" && !cfg.UDPRetry {
 		t.Fatal("fixture did not request UDP retry mode")
 	}
 	if cfg.UDPRetry {
@@ -139,10 +144,13 @@ func TestManagedPacketDriver(t *testing.T) {
 			}, nil
 		}
 	}
-	// Authenticate the companion's real shared core while its descriptor
-	// is idle. Canceling the startup context after readiness must not kill
-	// the session. The regular fixture below still exercises packet mode.
-	if cfg.Alternate == "" && !cfg.UDPRepair && !cfg.UDPRetry && !cfg.Extended {
+	// Authenticate the separate routed core after the traffic fixture.
+	// Its startup is an independent session and must stay out of the
+	// application connection count. Cancel its startup context at readiness.
+	verifyRouted := func() {
+		if cfg.Alternate != "" || cfg.UDPRepair || cfg.UDPRetry || cfg.Extended {
+			return
+		}
 		ctx, cancel := context.WithCancel(t.Context())
 		plan, err := packetPlan(daemon.Spec{Node: n, Default: config.Proxy, Rules: []config.Rule{{Action: config.Block, Network: "udp", Port: "443"}}}, n, &session{Interface: "lo0", Tun: "utun70"})
 		if err != nil {
@@ -215,6 +223,7 @@ func TestManagedPacketDriver(t *testing.T) {
 			udpFlows = 2 * tcpFlows
 		}
 		before := waitPacketReports(t, stats, tcpFlows, udpFlows)
+		verifyRouted()
 		if before.TCP.LastH2+before.TCP.LastH3 == 0 {
 			t.Fatal("missing TCP transport counts")
 		}

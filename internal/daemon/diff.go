@@ -12,11 +12,12 @@ import (
 // Diff is what a change does to the running tunnel. Only the parts that
 // differ are set.
 type Diff struct {
-	Node          *StringDiff `json:"node,omitempty"`
-	ContinuityUDP *StringDiff `json:"continuityUDP,omitempty"`
-	Default       *StringDiff `json:"default,omitempty"`
-	DNS           *ListDiff   `json:"dns,omitempty"`
-	Rules         *RulesDiff  `json:"rules,omitempty"`
+	Node                *StringDiff `json:"node,omitempty"`
+	ContinuityTransport *StringDiff `json:"continuityTransport,omitempty"`
+	ContinuityUDP       *StringDiff `json:"continuityUDP,omitempty"`
+	Default             *StringDiff `json:"default,omitempty"`
+	DNS                 *ListDiff   `json:"dns,omitempty"`
+	Rules               *RulesDiff  `json:"rules,omitempty"`
 
 	// Describe same-profile edits without recording either gateway.
 	ContinuityPrimaryChanged   bool `json:"continuityPrimaryChanged,omitempty"`
@@ -57,6 +58,13 @@ func diffSpecs(from, to *Spec) Diff {
 			d.ContinuityPrimaryChanged = oldPrimary != newPrimary
 			d.ContinuityAlternateChanged = oldAlt != newAlt
 		}
+		if from.Node.Packet.Session != to.Node.Packet.Session {
+			before, after := "exchange", "session"
+			if from.Node.Packet.Session {
+				before, after = after, before
+			}
+			d.ContinuityTransport = &StringDiff{From: before, To: after}
+		}
 		old, next := continuityUDPMode(from.Node.Packet), continuityUDPMode(to.Node.Packet)
 		if old != next {
 			d.ContinuityUDP = &StringDiff{From: old, To: next}
@@ -89,7 +97,7 @@ func continuityUDPMode(p node.PacketOptions) string {
 	switch {
 	case !p.UDP:
 		return "off"
-	case p.UDPStream:
+	case p.UDPStream || p.Session:
 		return "stream"
 	case p.UDPRetry:
 		return "retry"

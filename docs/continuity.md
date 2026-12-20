@@ -70,6 +70,28 @@ The menu and `celare nodes list` warn during the last seven days of a pairing.
 Celare checks local certificates before closing a working VPN. Renew the
 certificates on both machines. Retrying setup reuses the existing pair.
 
+## Use one connection
+
+With Celare 0.4.8+ and Continuity 0.2.9+ on the Mac and VPS, right-click
+a saved Continuity profile and select **Transport → Session · One connection**.
+Celare checks the gateway before saving. Your current connection, routing rules
+and DNS stay in place. Connect again to use the new transport. Select
+**Exchange · Automatic** to restore the previous mode.
+
+```sh
+celare nodes transport "My VPS" session --check
+celare nodes transport "My VPS" session
+celare nodes transport "My VPS" exchange
+```
+
+Session uses a single authenticated TLS 1.3 connection for proxied TCP, UDP and
+tunneled DNS. It can recover brief interruptions. Packet loss can delay all
+flows. Exchange supports live network changes. Both expose the gateway address,
+timing and traffic volume to the network. See the [Session guide](https://github.com/Mergemat/continuity/blob/main/SESSION.md).
+
+A manual link selects this mode with `session=1`. It cannot use `queue`,
+`repair` or `retry`. The existing UDP delivery setting is preserved for Exchange.
+
 ## Existing routing settings
 
 **Your rules apply by default.** Keep **My rules** selected. Celare
@@ -196,7 +218,7 @@ when it returns. A brief outage between checks can go unnoticed.
 
 ### Changing networks
 
-Keep the same profile selected. With Celare 0.4.4 and Continuity core
+For Exchange, keep the same profile selected. With Celare 0.4.4 and Continuity core
 0.2.6, paired profiles with ordered UDP can move between Wi-Fi, Ethernet
 and a hotspot while the tunnel stays open. Celare checks the new route,
 the pinned gateway and its port permissions before moving traffic.

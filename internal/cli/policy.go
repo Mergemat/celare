@@ -61,6 +61,10 @@ func viewOf(e library.Entry) nodeView {
 	}
 	if e.Node.Protocol == node.Continuity {
 		v.ContinuityAlternate = e.Node.Packet.Alternate
+		if e.Node.Packet.Session {
+			v.Transport = "session"
+			v.Security = "tls"
+		}
 	}
 	return v
 }
@@ -73,7 +77,7 @@ func (a *app) nodesCmd() *cobra.Command {
 share links; subscription nodes come from 'subs update' and are named
 <subscription>/<name>.`,
 	}
-	cmd.AddCommand(a.nodesListCmd(), a.nodesShowCmd(), a.nodesAddCmd(), a.nodesRemoveCmd(), a.nodesTestCmd(), a.nodesBenchCmd())
+	cmd.AddCommand(a.nodesListCmd(), a.nodesShowCmd(), a.nodesAddCmd(), a.nodesRemoveCmd(), a.nodesTransportCmd(), a.nodesTestCmd(), a.nodesBenchCmd())
 	return cmd
 }
 

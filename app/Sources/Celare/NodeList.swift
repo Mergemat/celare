@@ -113,6 +113,19 @@ struct NodeRow: View {
             if model.canTry(node) {
                 Button("Switch for 1 Minute…") { model.prepareTrial(node) }
             }
+            if node.supportsSessionChoice {
+                Menu("Transport") {
+                    Picker("Next connection", selection: Binding(
+                        get: { node.usesSession },
+                        set: { useSession in Task { await model.saveTransport(for: node, session: useSession) } }
+                    )) {
+                        Text("Session · One connection").tag(true)
+                        Text("Exchange · Automatic").tag(false)
+                    }
+                    .pickerStyle(.inline)
+                }
+                .disabled(!model.canSaveTransport(for: node))
+            }
             Button("Measure Response Time") { Task { await model.testNodes([node.name]) } }
                 .disabled(testing || model.downloading != nil)
             Menu("Test Download via Cloudflare") {

@@ -293,6 +293,9 @@ func printDiff(w io.Writer, d daemon.Diff) {
 	if d.ContinuityAlternateChanged {
 		fmt.Fprintln(w, "  Continuity alternate gateway changed")
 	}
+	if mode := d.ContinuityTransport; mode != nil {
+		fmt.Fprintf(w, "  Continuity transport · %s → %s\n", mode.From, mode.To)
+	}
 	if udp := d.ContinuityUDP; udp != nil {
 		fmt.Fprintf(w, "  Continuity UDP · %s → %s\n", udp.From, udp.To)
 	}

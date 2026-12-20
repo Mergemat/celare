@@ -271,6 +271,9 @@ func (p PacketPlan) coreConfig(configDir string) map[string]any {
 		"dns_link_local":     true,
 		"stats":              p.Tun != "",
 	}
+	if p.Node.Packet.Session {
+		cfg["session"] = true
+	}
 	if p.Node.Packet.Extended {
 		cfg["extended_ports"] = true
 	}
