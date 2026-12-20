@@ -23,7 +23,7 @@ Flow needs the experimental `flow` builds of both [Continuity](https://github.co
    celare nodes test "Home Flow"
    ```
 
-Adding and testing leave the current VPN selected. Click **Home Flow** to connect with your existing rules. Add `&ports=1` before the fragment only when the gateway grants additional destination ports. Celare always owns routing and DNS for Flow/2, even with no rules configured. Both TCP and UDP use the same HTTP/2 connection. Packet loss on the outer connection can delay both.
+Adding and testing leave the current VPN selected. Click **Home Flow** to connect with your existing rules. Add `&ports=1` before the fragment only when the gateway grants additional destination ports. Celare always owns routing and DNS for Flow/2, even with no rules configured. With `udp=1`, add `"datagrams": true` to the gateway’s top-level JSON and allow UDP on the same port as TCP to let HTTP/3 traffic bypass TCP stalls. Flow checks that path automatically. If UDP is unavailable, packets use the shared HTTP/2 connection. No new profile is needed.
 
 ## Pair with a VPS
 
