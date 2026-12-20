@@ -33,6 +33,7 @@ import (
 // host network dialer. The child uses the same interface binding, credentials
 // and gateway permission checks as a live connection.
 type PacketProbe struct {
+	flow     *flowProbe
 	extended bool
 	ctx      context.Context
 	cancel   context.CancelFunc
@@ -72,6 +73,9 @@ func openPacketProbe(plan PacketPlan, dir, binary string, diagnostics io.Writer)
 }
 
 func openPacketProbeContext(startup context.Context, plan PacketPlan, dir, binary string, diagnostics io.Writer) (*PacketProbe, error) {
+	if plan.Node.Packet.Flow {
+		return openFlowProbe(startup, plan, dir, binary, diagnostics)
+	}
 	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_DGRAM, 0)
 	if err != nil {
 		return nil, err
@@ -125,6 +129,11 @@ func openPacketProbeContext(startup context.Context, plan PacketPlan, dir, binar
 func (p *PacketProbe) Close() error {
 	p.once.Do(func() {
 		p.cancel()
+		if p.flow != nil {
+			p.flow.close()
+			p.core.Close()
+			return
+		}
 		p.wire.Close()
 		p.workers.Wait()
 		p.stack.Destroy()
@@ -189,6 +198,9 @@ func (p *PacketProbe) send() {
 	}
 }
 func (p *PacketProbe) dialIP(ctx context.Context, ip netip.Addr, port uint16) (net.Conn, error) {
+	if p.flow != nil {
+		return p.flow.dial(ctx, ip, port)
+	}
 	proto := ipv4.ProtocolNumber
 	if ip.Is6() {
 		proto = ipv6.ProtocolNumber

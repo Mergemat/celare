@@ -4,9 +4,9 @@ Celare manages the system routes, DNS and recovery. Continuity runs as the
 device owner and connects to the gateway. Pairing tests the connection
 without switching your active VPN.
 
-## Connect to Flow/1
+## Connect to Flow/2
 
-Flow needs the experimental `flow` builds of both [Continuity](https://github.com/Mergemat/continuity/tree/flow) and Celare. The existing setup wizard pairs a different gateway. Use a separate device directory and UDP port for Flow.
+Flow needs the experimental `flow` builds of both [Continuity](https://github.com/Mergemat/continuity/tree/flow) and Celare. The existing setup wizard pairs a different gateway. Use a separate device directory and a TCP port for Flow. The `flow=1` option enables Flow. The installed core and gateway must both speak Flow/2. Existing Flow links work after both binaries are updated.
 
 1. Follow the [gateway instructions](https://github.com/Mergemat/continuity/blob/flow/README.md) and verify the pairing with `continuity check`.
 2. On the Mac, install the Flow core from the Continuity build. Keep the other core in place for other profiles.
@@ -23,7 +23,7 @@ Flow needs the experimental `flow` builds of both [Continuity](https://github.co
    celare nodes test "Home Flow"
    ```
 
-Adding and testing leave the current VPN selected. Click **Home Flow** to connect with your existing rules. Add `&ports=1` before the fragment only when the gateway grants additional destination ports. Flow manages UDP delivery itself and cannot switch to Session or Exchange.
+Adding and testing leave the current VPN selected. Click **Home Flow** to connect with your existing rules. Add `&ports=1` before the fragment only when the gateway grants additional destination ports. Celare always owns routing and DNS for Flow/2, even with no rules configured. Both TCP and UDP use the same HTTP/2 connection. Packet loss on the outer connection can delay both.
 
 ## Pair with a VPS
 

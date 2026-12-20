@@ -107,7 +107,7 @@ func packetPlan(s daemon.Spec, n node.Node, sess *session) (PacketPlan, error) {
 	}
 	plan := PacketPlan{Node: n, Interface: sess.Interface, interfaceIndex: sess.uplink.Index, Tun: sess.Tun, DNS: ip}
 	plan.hasDirect, plan.moveDirect = directPolicy(s)
-	if s.Default == config.Proxy && len(s.Rules) == 0 {
+	if !n.Packet.Flow && s.Default == config.Proxy && len(s.Rules) == 0 {
 		return plan, nil
 	}
 	for i, r := range s.Rules {
@@ -277,11 +277,12 @@ func (p PacketPlan) coreConfig(configDir string) map[string]any {
 		"remote":             net.JoinHostPort(p.Node.Address, strconv.Itoa(p.Node.Port)),
 		"alternate_remote":   p.Node.Packet.Alternate,
 		"udp":                p.Node.Packet.UDP,
-		"dns_https_ip":       p.DNS,
-		"dns_link_local":     true,
-		"stats":              p.Tun != "",
+
+		"stats": p.Tun != "",
 	}
 	if !p.Node.Packet.Flow {
+		cfg["dns_https_ip"] = p.DNS
+		cfg["dns_link_local"] = true
 		cfg["queue_start"] = p.Node.Packet.QueueStart
 	}
 	if p.Node.Packet.Session {
@@ -319,7 +320,7 @@ func startPacketContext(ctx context.Context, p PacketPlan, dev *os.File, binary,
 	}
 	cfg := p.coreConfig(configDir)
 	mode := "--managed"
-	if len(p.routing) != 0 {
+	if p.Node.Packet.Flow || len(p.routing) != 0 {
 		mode = "--managed-flows"
 	}
 	cmd := exec.Command(binary, mode)

@@ -472,7 +472,7 @@ func TestFlowCoreSelection(t *testing.T) {
 	if cfg["udp"] != true || cfg["remote"] != "127.0.0.1:8444" || cfg["extended_ports"] != true {
 		t.Fatal("lost profile options")
 	}
-	for _, k := range []string{"queue_start", "udp_retry", "udp_repair", "udp_stream", "session", "flow"} {
+	for _, k := range []string{"queue_start", "udp_retry", "udp_repair", "udp_stream", "session", "flow", "dns_link_local", "dns_https_ip"} {
 		if _, ok := cfg[k]; ok {
 			t.Error("unexpected wire option", k)
 		}
@@ -480,5 +480,25 @@ func TestFlowCoreSelection(t *testing.T) {
 	plan.Node.Packet.Flow = false
 	if plan.coreBinary() != corePath {
 		t.Fatal("changed existing profile executable")
+	}
+}
+
+func TestFlowAlwaysUsesSocketBridge(t *testing.T) {
+	n, err := node.ParseLink("continuity://test@127.0.0.1:8444?flow=1&udp=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !UsesTCP(n) {
+		t.Error("Flow/2 gateway runs over TCP")
+	}
+	for _, full := range []bool{false, true} {
+		spec := daemon.Spec{Node: n, Default: config.Proxy, FullTunnel: full}
+		p, err := packetPlan(spec, n, &session{Interface: "lo0", Tun: "utun7"})
+		if err != nil || len(p.routing) == 0 {
+			t.Fatalf("missing routing child, full=%t: %v", full, err)
+		}
+		if _, err := openFlowProbe(t.Context(), PacketPlan{Node: n, DNS: "127.0.0.1"}, t.TempDir(), "", nil); err == nil || err.Error() != "invalid probe resolver" {
+			t.Fatal("invalid resolver passed", err)
+		}
 	}
 }

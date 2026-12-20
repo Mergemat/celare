@@ -673,7 +673,9 @@ func logLevel(file string) string {
 // CanReach can check. Hysteria2, WireGuard and mKCP run over UDP.
 func UsesTCP(n node.Node) bool {
 	switch {
-	case n.Protocol == node.Continuity, n.Protocol == "hysteria2", n.Protocol == "wireguard", n.Transport.Type == "kcp":
+	case n.Protocol == node.Continuity:
+		return n.Packet.Flow
+	case n.Protocol == "hysteria2", n.Protocol == "wireguard", n.Transport.Type == "kcp":
 		return false
 	case (n.Transport.Type == "xhttp" || n.Protocol == "masque") && n.Security.Type == "tls" && len(n.Security.ALPN) == 1 && n.Security.ALPN[0] == "h3":
 		return false
