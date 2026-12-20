@@ -239,6 +239,13 @@ when it returns. A brief outage between checks can go unnoticed.
 
 ### Changing networks
 
+With the Flow/2 core that reports `continuity-ready-v2`, Celare can check a
+new Wi-Fi, hotspot or Ethernet path while the old one still serves apps.
+It verifies the route, the paired gateway and its permissions before
+moving new traffic. Your rules and DNS settings stay in place. Existing
+Flow connections close when the change succeeds, so an app may need to
+retry a download. A failed check leaves the previous path selected.
+
 For Exchange, keep the same profile selected. With Celare 0.4.4 and Continuity core
 0.2.6, paired profiles with ordered UDP can move between Wi-Fi, Ethernet
 and a hotspot while the tunnel stays open. Celare checks the new route,
