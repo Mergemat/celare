@@ -12,6 +12,7 @@ const Continuity = "continuity"
 // A manual link names an existing device identity. It cannot supply a
 // filesystem path, a private key or a command for the service to run.
 type PacketOptions struct {
+	Flow       bool   `json:"flow,omitempty"`
 	Session    bool   `json:"session,omitempty"`
 	Extended   bool   `json:"extended,omitempty"`
 	Alternate  string `json:"alternate,omitempty"`
@@ -38,7 +39,7 @@ func continuityLink(u *url.URL, port int) (Node, error) {
 		}
 		switch key {
 		case "alt":
-		case "udp", "repair", "stream", "retry", "queue", "ports", "session":
+		case "udp", "repair", "stream", "retry", "queue", "ports", "session", "flow":
 			if values[0] != "1" {
 				return Node{}, errors.New("continuity switches require 1")
 			}
@@ -48,6 +49,7 @@ func continuityLink(u *url.URL, port int) (Node, error) {
 	}
 	n := Node{Name: u.Fragment, Address: u.Hostname(), Port: port, Protocol: Continuity, Username: u.User.Username(),
 		Packet: PacketOptions{
+			Flow:      q.Get("flow") == "1",
 			Session:   q.Get("session") == "1",
 			Alternate: q.Get("alt"), UDP: q.Get("udp") == "1",
 			UDPRepair: q.Get("repair") == "1", UDPStream: q.Get("stream") == "1",
@@ -66,6 +68,9 @@ func (n Node) ValidateContinuity() error {
 	ip, err := netip.ParseAddr(n.Address)
 	if n.Protocol != Continuity || !deviceName.MatchString(n.Username) || err != nil || !valid(ip) || n.Port < 1 || n.Port > 65535 {
 		return errors.New("continuity requires a local device name and a literal gateway IP and port")
+	}
+	if n.Packet.Flow && (n.Packet.Session || n.Packet.UDPRepair || n.Packet.UDPStream || n.Packet.UDPRetry || n.Packet.QueueStart) {
+		return errors.New("Flow selects its own delivery mode")
 	}
 	if n.Packet.Session && (n.Packet.UDPRepair || n.Packet.UDPRetry || n.Packet.QueueStart) {
 		return errors.New("continuity session cannot use retry, repair or queued starts")
@@ -87,7 +92,7 @@ func (n Node) ValidateContinuity() error {
 	}
 	if n.Packet.Alternate != "" {
 		a, err := netip.ParseAddrPort(n.Packet.Alternate)
-		if err != nil || a.Port() == 0 || !valid(a.Addr()) || a.Addr().Is4() == ip.Is4() {
+		if err != nil || a.Port() == 0 || (n.Packet.Flow && int(a.Port()) != n.Port) || !valid(a.Addr()) || a.Addr().Is4() == ip.Is4() {
 			return errors.New("alternate gateway must use the other IP family")
 		}
 	}

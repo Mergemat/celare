@@ -30,6 +30,16 @@ import (
 )
 
 const corePath = "/Library/PrivilegedHelperTools/continuity-core"
+const flowCorePath = "/Library/PrivilegedHelperTools/continuity-flow-core"
+
+// Select the same fixed executable for preflight, probes and live traffic.
+// A profile cannot supply a path or fall back to another transport.
+func (p PacketPlan) coreBinary() string {
+	if p.Node.Packet.Flow {
+		return flowCorePath
+	}
+	return corePath
+}
 
 type PacketEngine interface {
 	Engine
@@ -141,18 +151,19 @@ func PacketLauncher(configDir string, owner int, stats *packetstats.History, rou
 		if err := plan.guardPair(configDir, owner); err != nil {
 			return nil, err
 		}
-		cred, err := packetCredential(owner)
+		binary := plan.coreBinary()
+		cred, err := packetCredential(owner, binary)
 		if err != nil {
 			return nil, err
 		}
 		if len(plan.routing) != 0 {
-			return startRoutedPacket(plan, corePath, configDir, cred, stats.Writer(), router)
+			return startRoutedPacket(plan, binary, configDir, cred, stats.Writer(), router)
 		}
 		dev, err := openPacketDevice(plan.Tun)
 		if err != nil {
 			return nil, err
 		}
-		return startPacket(plan, dev, corePath, configDir, cred, stats.Writer())
+		return startPacket(plan, dev, binary, configDir, cred, stats.Writer())
 	}
 }
 
@@ -177,7 +188,7 @@ func (p *PacketPlan) guardPair(configDir string, owner int) error {
 	return nil
 }
 
-func packetCredential(owner int) (*syscall.Credential, error) {
+func packetCredential(owner int, binary string) (*syscall.Credential, error) {
 	account, err := user.LookupId(strconv.Itoa(owner))
 	if err != nil {
 		return nil, err
@@ -190,7 +201,7 @@ func packetCredential(owner int) (*syscall.Credential, error) {
 	if err != nil || uid != uint64(owner) || gid == 0 {
 		return nil, errors.New("invalid continuity owner")
 	}
-	for path := corePath; path != "/"; path = filepath.Dir(path) {
+	for path := binary; path != "/"; path = filepath.Dir(path) {
 		info, err := os.Lstat(path)
 		if err != nil {
 			return nil, fmt.Errorf("check continuity-core installation: %w", err)
@@ -198,7 +209,7 @@ func packetCredential(owner int) (*syscall.Credential, error) {
 		mode := info.Mode()
 		protected := info.Sys().(*syscall.Stat_t).Uid == 0 && mode.Perm()&0022 == 0 && mode&(os.ModeSymlink|os.ModeSetuid|os.ModeSetgid) == 0
 		valid := info.IsDir()
-		if path == corePath {
+		if path == binary {
 			valid = mode.IsRegular() && mode.Perm()&1 != 0
 		}
 		if !protected || !valid {
@@ -266,10 +277,12 @@ func (p PacketPlan) coreConfig(configDir string) map[string]any {
 		"remote":             net.JoinHostPort(p.Node.Address, strconv.Itoa(p.Node.Port)),
 		"alternate_remote":   p.Node.Packet.Alternate,
 		"udp":                p.Node.Packet.UDP,
-		"queue_start":        p.Node.Packet.QueueStart,
 		"dns_https_ip":       p.DNS,
 		"dns_link_local":     true,
 		"stats":              p.Tun != "",
+	}
+	if !p.Node.Packet.Flow {
+		cfg["queue_start"] = p.Node.Packet.QueueStart
 	}
 	if p.Node.Packet.Session {
 		cfg["session"] = true

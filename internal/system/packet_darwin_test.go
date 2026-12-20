@@ -458,3 +458,27 @@ exit 0
 		t.Fatal("missing managed statistics")
 	}
 }
+
+func TestFlowCoreSelection(t *testing.T) {
+	n, err := node.ParseLink("continuity://test@127.0.0.1:8444?flow=1&udp=1&ports=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := PacketPlan{Node: n, Interface: "en0", DNS: "1.1.1.1"}
+	if plan.coreBinary() != flowCorePath || flowCorePath == corePath {
+		t.Fatal("wrong Flow executable")
+	}
+	cfg := plan.coreConfig(t.TempDir())
+	if cfg["udp"] != true || cfg["remote"] != "127.0.0.1:8444" || cfg["extended_ports"] != true {
+		t.Fatal("lost profile options")
+	}
+	for _, k := range []string{"queue_start", "udp_retry", "udp_repair", "udp_stream", "session", "flow"} {
+		if _, ok := cfg[k]; ok {
+			t.Error("unexpected wire option", k)
+		}
+	}
+	plan.Node.Packet.Flow = false
+	if plan.coreBinary() != corePath {
+		t.Fatal("changed existing profile executable")
+	}
+}

@@ -17,6 +17,9 @@ func (e NodeEntry) WithSession(on bool) (NodeEntry, error) {
 	if err != nil || n.Protocol != node.Continuity {
 		return e, errors.New("choose a manual Continuity profile")
 	}
+	if n.Packet.Flow {
+		return e, errors.New("Flow requires its own gateway and cannot switch transports")
+	}
 	if n.Packet.Session == on {
 		return e, nil
 	}

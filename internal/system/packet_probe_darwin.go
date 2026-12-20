@@ -64,7 +64,7 @@ func OpenPacketProbeContext(ctx context.Context, spec daemon.Spec, iface, dir st
 	if err := checkContinuityIdentity(dir, plan.Node, uint32(os.Geteuid()), time.Now()); err != nil {
 		return nil, err
 	}
-	return openPacketProbeContext(ctx, plan, dir, corePath, nil)
+	return openPacketProbeContext(ctx, plan, dir, plan.coreBinary(), nil)
 }
 
 func openPacketProbe(plan PacketPlan, dir, binary string, diagnostics io.Writer) (*PacketProbe, error) {

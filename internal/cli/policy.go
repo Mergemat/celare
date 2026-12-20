@@ -61,7 +61,10 @@ func viewOf(e library.Entry) nodeView {
 	}
 	if e.Node.Protocol == node.Continuity {
 		v.ContinuityAlternate = e.Node.Packet.Alternate
-		if e.Node.Packet.Session {
+		if e.Node.Packet.Flow {
+			v.Transport = "flow"
+			v.Security = "tls"
+		} else if e.Node.Packet.Session {
 			v.Transport = "session"
 			v.Security = "tls"
 		}

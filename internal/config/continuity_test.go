@@ -64,3 +64,12 @@ domains = ["example.test"]
 		t.Fatal("overwrote a concurrent edit")
 	}
 }
+
+func TestFlowCannotChangeTransport(t *testing.T) {
+	e := NodeEntry{Name: "Flow", Link: "continuity://device@192.0.2.1:8444?flow=1&udp=1"}
+	for _, on := range []bool{true, false} {
+		if got, err := e.WithSession(on); err == nil || got != e {
+			t.Fatal("rewrote a Flow profile")
+		}
+	}
+}

@@ -58,11 +58,7 @@ func diffSpecs(from, to *Spec) Diff {
 			d.ContinuityPrimaryChanged = oldPrimary != newPrimary
 			d.ContinuityAlternateChanged = oldAlt != newAlt
 		}
-		if from.Node.Packet.Session != to.Node.Packet.Session {
-			before, after := "exchange", "session"
-			if from.Node.Packet.Session {
-				before, after = after, before
-			}
+		if before, after := continuityTransport(from.Node.Packet), continuityTransport(to.Node.Packet); before != after {
 			d.ContinuityTransport = &StringDiff{From: before, To: after}
 		}
 		old, next := continuityUDPMode(from.Node.Packet), continuityUDPMode(to.Node.Packet)
@@ -91,12 +87,24 @@ func continuityGateways(n node.Node) (netip.AddrPort, netip.AddrPort) {
 	return netip.AddrPortFrom(ip, uint16(n.Port)), alt
 }
 
+func continuityTransport(p node.PacketOptions) string {
+	if p.Flow {
+		return "flow"
+	}
+	if p.Session {
+		return "session"
+	}
+	return "exchange"
+}
+
 // Compare configured modes only. Keep device identities and gateway
 // addresses out of the change history.
 func continuityUDPMode(p node.PacketOptions) string {
 	switch {
 	case !p.UDP:
 		return "off"
+	case p.Flow:
+		return "flow"
 	case p.UDPStream || p.Session:
 		return "stream"
 	case p.UDPRetry:

@@ -69,3 +69,10 @@ struct SessionChoiceTests {
         }
     }
 }
+
+@Test func flowHasOneTransport() {
+    let node = NodeView(name: "Server", source: "config", protocol: "continuity",
+                        address: "192.0.2.1", port: 8444, transport: "flow", security: "tls")
+    #expect(!node.supportsSessionChoice)
+    #expect(Names.transport("flow") == "Flow")
+}

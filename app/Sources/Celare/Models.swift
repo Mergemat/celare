@@ -114,7 +114,7 @@ struct NodeView: Decodable, Sendable, Identifiable, Hashable {
     var id: String { name }
 
     var supportsSessionChoice: Bool {
-        `protocol` == "continuity" && source == "config"
+        `protocol` == "continuity" && source == "config" && transport != "flow"
     }
 
     var usesSession: Bool { supportsSessionChoice && transport == "session" }
@@ -222,6 +222,7 @@ enum Names {
         case "kcp", "mkcp": "mKCP"
         case "quic": "QUIC"
         case "session": "Session"
+        case "flow": "Flow"
         default: t
         }
     }

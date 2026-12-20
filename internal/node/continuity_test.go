@@ -124,3 +124,16 @@ func TestContinuitySession(t *testing.T) {
 		}
 	}
 }
+
+func TestFlowLink(t *testing.T) {
+	const base = "continuity://mac@[2001:db8::1]:8444?flow=1&udp=1&ports=1"
+	n, err := ParseLink(base + "&alt=192.0.2.1:8444#Home")
+	if err != nil || !n.Packet.Flow || !n.Packet.UDP || !n.Packet.Extended || n.Packet.Session || n.Name != "Home" {
+		t.Fatal(n, err)
+	}
+	for _, bad := range []string{"session=1", "stream=1", "retry=1", "repair=1", "queue=1", "flow=1", "alt=192.0.2.1:8443"} {
+		if _, err := ParseLink(base + "&" + bad); err == nil {
+			t.Errorf("accepted %s", bad)
+		}
+	}
+}
