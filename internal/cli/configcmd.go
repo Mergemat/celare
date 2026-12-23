@@ -94,7 +94,8 @@ func (a *app) configInitCmd() *cobra.Command {
 }
 
 func (a *app) configCheckCmd() *cobra.Command {
-	return &cobra.Command{
+	var flow bool
+	cmd := &cobra.Command{
 		Use:   "check",
 		Short: "Validate config.toml and report every problem",
 		Args:  exactArgs(0, "no arguments"),
@@ -105,6 +106,11 @@ func (a *app) configCheckCmd() *cobra.Command {
 			}
 			if problems := cfg.Check(); len(problems) > 0 {
 				return &apiError{Code: "config_invalid", Message: "config.toml has problems", Problems: problems, Hint: "fix them and run `celare config check` again"}
+			}
+			if flow {
+				if _, err := system.FlowDNS(cfg); err != nil {
+					return failure("routing_required", err.Error(), "check your DNS settings or use Full tunnel for this profile")
+				}
 			}
 			for _, s := range cfg.Subscriptions {
 				if _, ok := a.library().SubscriptionInfo(s.Name); !ok {
@@ -120,6 +126,8 @@ func (a *app) configCheckCmd() *cobra.Command {
 			}, "celare apply --dry-run")
 		},
 	}
+	cmd.Flags().BoolVar(&flow, "flow", false, "Check DNS compatibility before pairing a Flow gateway")
+	return cmd
 }
 
 func usesGeo(cfg config.Config) bool {

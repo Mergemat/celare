@@ -98,10 +98,7 @@ func packetPlan(s daemon.Spec, n node.Node, sess *session) (PacketPlan, error) {
 	if len(servers) == 0 {
 		servers = config.DefaultDNS
 	}
-	if len(servers) != 1 {
-		return PacketPlan{}, errors.New("continuity requires one DNS-over-HTTPS resolver")
-	}
-	ip, err := packetDNS(servers[0])
+	ip, err := FlowDNS(config.Config{DNS: servers, Rules: s.Rules})
 	if err != nil {
 		return PacketPlan{}, err
 	}
@@ -109,13 +106,6 @@ func packetPlan(s daemon.Spec, n node.Node, sess *session) (PacketPlan, error) {
 	plan.hasDirect, plan.moveDirect = directPolicy(s)
 	if !n.Packet.Flow && s.Default == config.Proxy && len(s.Rules) == 0 {
 		return plan, nil
-	}
-	for i, r := range s.Rules {
-		if r.DNS != "" && r.Action == config.Proxy {
-			if _, err := packetDNS(r.DNS); err != nil {
-				return PacketPlan{}, fmt.Errorf("proxy DNS for rule %d: %w", i+1, err)
-			}
-		}
 	}
 	// Node probes measure the gateway in isolation, with no direct routes.
 	// Only a live shared session creates the routing child and its TUN.
@@ -130,6 +120,29 @@ func packetPlan(s daemon.Spec, n node.Node, sess *session) (PacketPlan, error) {
 		}
 	}
 	return plan, nil
+}
+
+// FlowDNS validates the same DNS policy before pairing and before launch.
+func FlowDNS(cfg config.Config) (string, error) {
+	servers := cfg.DNS
+	if len(servers) == 0 {
+		servers = config.DefaultDNS
+	}
+	if len(servers) != 1 {
+		return "", errors.New("continuity requires one DNS-over-HTTPS resolver")
+	}
+	ip, err := packetDNS(servers[0])
+	if err != nil {
+		return "", err
+	}
+	for i, r := range cfg.Rules {
+		if r.DNS != "" && r.Action == config.Proxy {
+			if _, err := packetDNS(r.DNS); err != nil {
+				return "", fmt.Errorf("proxy DNS for rule %d: %w", i+1, err)
+			}
+		}
+	}
+	return ip, nil
 }
 
 func packetDNS(server string) (string, error) {

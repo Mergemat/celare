@@ -31,16 +31,15 @@ manually. Its process manages the physical uplink and stays outside Celare.
 
 ## Use your own VPS
 
-Choose **+ → Set up Continuity**. Enter your VPS IP or SSH alias and click **Pair VPS**.
-Celare uses Homebrew to install [Continuity](https://github.com/Mergemat/continuity), pairs this Mac
-over SSH and tests **My VPS**. Your current connection stays active until you select the new profile.
+Choose **+ → Set up Continuity**, enter your VPS IP or SSH alias and click **Pair VPS**.
+Celare includes [Continuity Flow](https://github.com/Mergemat/continuity). It installs the
+gateway over SSH and tests your profile without switching the active VPN.
 
-Use a Linux VPS with root SSH access and allow TCP and UDP on 8443.
-Under **Advanced**, choose **All public ports** for apps beyond web browsing.
-Continuity uses your routing rules by default. Leave **Use separate routing** off to
-keep your blocks and direct routes.
+Use a Linux VPS with root SSH access and systemd 247 or later. Allow inbound TCP and UDP
+on **8444**. Under **Advanced**, choose **All public ports** for apps beyond web browsing.
+Keep **My rules** to preserve your blocks and direct routes.
 
-[Setup and rollback](docs/continuity.md) · [What a provider can see](https://github.com/Mergemat/continuity/blob/main/PRIVACY.md)
+[Pairing, routing and recovery](docs/continuity.md)
 
 ## Compare nodes
 

@@ -13,6 +13,9 @@
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null | sed 's/^v//')
 LDFLAGS := -s -w -X github.com/Mergemat/celare/internal/cli.Version=$(VERSION)
 DIST    := dist
+FLOW_VERSION := 0.3.1
+FLOW_SHA256 := cba5d932fbed66c36af3ca90f973e895352ca3279f416210db6b1b4afd5d5615
+FLOW_ARCHIVE := $(DIST)/continuity-$(FLOW_VERSION)-macos-universal.tar.gz
 APP     := $(DIST)/Celare.app
 # Keep SwiftPM and the packaged SDK metadata in sync when selecting an SDK.
 export MACOSX_DEPLOYMENT_TARGET := 14.0
@@ -47,7 +50,15 @@ cli:
 	lipo "$(DIST)/celare" -verify_arch x86_64
 	codesign --verify --strict --all-architectures "$(DIST)/celare"
 
-app: cli
+# Bundle the same verified release on both architectures. Pairing needs
+# neither Homebrew nor access to a download server from the VPS.
+$(FLOW_ARCHIVE):
+	@mkdir -p $(DIST)
+	curl -fLsS --retry 3 -o "$@.tmp" "https://github.com/Mergemat/continuity/releases/download/v$(FLOW_VERSION)/$(notdir $@)"
+	mv "$@.tmp" "$@"
+
+app: cli $(FLOW_ARCHIVE)
+	@echo "$(FLOW_SHA256)  $(FLOW_ARCHIVE)" | shasum -a 256 -c -
 	cd app && swift build $(SDK_FLAGS) -c release --arch arm64 --arch x86_64
 	rm -rf $(APP)
 	mkdir -p $(APP)/Contents/MacOS $(APP)/Contents/Resources
@@ -58,6 +69,9 @@ app: cli
 	vtool -set-build-version macos $(MACOSX_DEPLOYMENT_TARGET) $(SDK_VERSION) -replace \
 		-output $(APP)/Contents/MacOS/Celare $(APP)/Contents/MacOS/Celare
 	cp $(DIST)/celare $(APP)/Contents/Resources/celare
+	tar -xzf "$(FLOW_ARCHIVE)" -C "$(APP)/Contents/Resources" continuity continuity-flow-core continuity-gateways.tar.gz LICENSE THIRD_PARTY_NOTICES
+	"$(APP)/Contents/Resources/continuity" setup --help >/dev/null
+	codesign --verify --strict --all-architectures "$(APP)/Contents/Resources/continuity-flow-core"
 	cp app/AppIcon.icns $(APP)/Contents/Resources/AppIcon.icns
 	cp site/logo.svg site/agent.svg $(APP)/Contents/Resources/
 	sed 's/VERSION/$(VERSION)/g' app/Info.plist > $(APP)/Contents/Info.plist

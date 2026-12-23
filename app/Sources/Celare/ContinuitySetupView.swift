@@ -52,7 +52,7 @@ final class ContinuitySetupWindow: NSObject, NSWindowDelegate {
 struct ContinuityForm: Equatable {
     var target = ""
     var name = "My VPS"
-    var port = "8443"
+    var port = "8444"
     var alternate = ""
     var allPorts = false
     var fullTunnel = false
@@ -63,7 +63,10 @@ struct ContinuityForm: Equatable {
     var dualStack: Bool { !secondIP.isEmpty }
 
     func matchesAddresses(_ node: NodeView) -> Bool {
-        guard dualStack else { return node.continuityAlternate == nil }
+        guard dualStack else {
+            if let primary = GatewayAddress(target: host), primary != GatewayAddress(node.address) { return false }
+            return node.continuityAlternate == nil
+        }
         guard let first = GatewayAddress(target: host), first == GatewayAddress(node.address),
               let other = GatewayAddress(secondIP), first.isIPv6 != other.isIPv6,
               let endpoint = node.continuityAlternate else { return false }
@@ -118,18 +121,15 @@ final class ContinuityPairing {
         return false
     }
 
-    var needsInstall: Bool { runner.needsHomebrewInstall(dualStack: form.dualStack) }
-    var canInstall: Bool { runner.canInstall(dualStack: form.dualStack) }
-
     func fail(_ failure: CLI.Failure) {
-        if ["routing_required", "routing_mismatch", "invalid_port", "invalid_alternate", "profile_taken"].contains(failure.code) {
+        if ["routing_required", "routing_mismatch", "invalid_port", "invalid_alternate", "profile_taken", "port_taken"].contains(failure.code) {
             advanced = true
         }
         stage = .failed(failure)
     }
 
     func start() {
-        guard !running, !form.host.isEmpty, !form.profile.isEmpty, canInstall else { return }
+        guard !running, !form.host.isEmpty, !form.profile.isEmpty else { return }
         let request = form
         expiresAt = nil
         stage = .working("Preparing setup…")
@@ -148,7 +148,8 @@ final class ContinuityPairing {
                 // the app reloading it. Confirm what Celare actually read.
                 guard await model.refreshNodes(),
                       let node = model.nodes.first(where: { $0.name == request.profile }),
-                      node.protocol == "continuity", node.port == request.gatewayPort,
+                      node.source == "config", node.protocol == "continuity", node.transport == "flow",
+                      node.port == request.gatewayPort,
                       request.matchesAddresses(node) else {
                     fail(CLI.Failure(code: "profile_unverified", message: "Couldn’t verify the saved profile.",
                                      hint: "Check your profiles in Celare, then retry."))
@@ -266,7 +267,7 @@ struct ContinuitySetupView: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 5) {
                 headline("Pair your VPS")
-                detail("Install and test a gateway without switching VPNs.")
+                detail("Set up Flow and test it without switching VPNs.")
             }
         }
     }
@@ -303,7 +304,7 @@ struct ContinuitySetupView: View {
         Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 10) {
             GridRow {
                 Text("VPS IP or SSH alias").fontWeight(.medium)
-                input("VPS IP or SSH alias", prompt: "203.0.113.5 or my-server", text: $pairing.form.target, field: .target)
+                input("VPS IP or SSH alias", prompt: "Your server address or alias", text: $pairing.form.target, field: .target)
             }
             GridRow {
                 Text("Profile name").fontWeight(.medium)
@@ -314,7 +315,7 @@ struct ContinuitySetupView: View {
             if pairing.advanced {
                 GridRow {
                     Text("Gateway port").fontWeight(.medium)
-                    input("Gateway port", prompt: "8443", text: $pairing.form.port, field: .port)
+                    input("Gateway port", prompt: "8444", text: $pairing.form.port, field: .port)
                         .frame(width: 88)
                         .help("A TCP and UDP port from 1024 to 65535.")
                 }
@@ -389,17 +390,11 @@ struct ContinuitySetupView: View {
             Divider().padding(.bottom, 6)
             let port = pairing.form.validPort ? "port \(pairing.form.gatewayPort)" : "the gateway port"
             Label {
-                detail("Linux VPS · Root SSH · TCP and UDP on \(port)")
+                detail("Linux with systemd · Root SSH · TCP and UDP on \(port)")
                     .help("Allow TCP and UDP on \(port) in both your VPS and provider firewalls.")
             } icon: { Image(systemName: "server.rack").frame(width: 16) }
             Label {
-                if !pairing.canInstall {
-                    detail("Install Homebrew or Continuity, then reopen setup.")
-                } else if pairing.needsInstall {
-                    detail("Homebrew installs Continuity. macOS may ask for approval.")
-                } else {
-                    detail("macOS may ask to install the helper.")
-                }
+                detail("Celare includes Flow. macOS may ask for approval.")
             } icon: { Image(systemName: "lock").frame(width: 16) }
         }
         .foregroundStyle(Palette.muted)
@@ -419,10 +414,6 @@ struct ContinuitySetupView: View {
                     Button("Continue in Terminal…") { pairing.continueInTerminal() }
                         .buttonStyle(.link)
                         .foregroundStyle(Palette.blue)
-                } else if case .failed(let failure) = pairing.stage, failure.code == "pairing_expired",
-                          let guide = URL(string: "https://github.com/Mergemat/continuity/blob/main/INSTALL.md#maintenance-and-removal") {
-                    Link("Pairing guide", destination: guide)
-                        .foregroundStyle(Palette.blue)
                 }
                 Spacer()
                 Button("Cancel", action: close)
@@ -438,7 +429,7 @@ struct ContinuitySetupView: View {
                 .buttonStyle(PrimaryBarStyle())
                 .frame(width: 112)
                 .keyboardShortcut(.defaultAction)
-                .disabled(!pairing.canInstall || pairing.form.host.isEmpty || pairing.form.profile.isEmpty)
+                .disabled(pairing.form.host.isEmpty || pairing.form.profile.isEmpty)
             }
         }
     }

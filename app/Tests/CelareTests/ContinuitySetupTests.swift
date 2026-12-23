@@ -12,7 +12,7 @@ struct ContinuitySetupTests {
             directory = FileManager.default.temporaryDirectory
                 .appendingPathComponent("Celare's test \(UUID().uuidString)", isDirectory: true)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
-            runner = ContinuitySetup(cli: CLI(binary: directory.appendingPathComponent("celare")), directories: [directory])
+            runner = ContinuitySetup(cli: CLI(binary: directory.appendingPathComponent("celare")), resources: directory)
             try script("celare", "exit 99")
         }
 
@@ -23,14 +23,8 @@ struct ContinuitySetupTests {
             try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: file.path)
         }
 
-        func helper(_ body: String, version: String = "0.2.2", file: String = "continuity") throws {
-            try script(file, """
-                if [ "$1" = "--version" ]; then
-                    echo 'continuity \(version) (abc123)'
-                    exit 0
-                fi
-                \(body)
-                """)
+        func helper(_ body: String) throws {
+            try script("continuity", body)
         }
 
         func read(_ file: String) -> String? {
@@ -69,7 +63,7 @@ struct ContinuitySetupTests {
     @Test func secondAddressNeedsOnePublicIPOfEachFamily() async throws {
         let f = try Fixture()
         defer { f.clean() }
-        try f.helper("touch called", version: "0.2.4")
+        try f.helper("touch called")
         for (first, other) in [("vps", "2001:db8::2"), ("192.0.2.1", "198.51.100.3"),
                                ("2001:db8::2", "::ffff:192.0.2.1"), ("192.0.2.1", "fd00::1"),
                                ("192.0.2.1", "[2001:db8::2]:8443"), ("192.0.2.1", "fe80::1%en0"),
@@ -90,25 +84,19 @@ struct ContinuitySetupTests {
         #expect(!FileManager.default.fileExists(atPath: f.directory.appendingPathComponent("called").path))
     }
 
-    @Test func secondAddressRequiresANewHelperBeforeRunningSetup() async throws {
+    @Test func bundledHelperReceivesBothAddresses() async throws {
         let f = try Fixture()
         defer { f.clean() }
-        try f.helper("echo 'old' > args", version: "0.2.3")
-        #expect(ContinuitySetup.supported("0.2.3"))
-        #expect(!ContinuitySetup.supported("0.2.3", dualStack: true))
-        #expect(ContinuitySetup.supported("0.2.4", dualStack: true))
-        try f.script("brew", "echo \"$*\" > operation\n/bin/mv replacement continuity")
-        try f.helper("printf '%s\\n' \"$@\" > args\necho '[ready]'", version: "0.2.4", file: "replacement")
+        try f.helper("printf '%s\\n' \"$@\" > args\necho '[ready]'")
         try await f.runner.run(target: "root@[2001:db8::2]", name: "Home", port: 9443, allPorts: true,
                                fullTunnel: false, alternate: "192.0.2.1") { _ in }
-        #expect(f.read("operation") == "upgrade mergemat/tap/continuity\n")
         #expect(f.read("args") == "setup\nroot@[2001:db8::2]\n--name\nHome\n--port\n9443\n--alternate\n192.0.2.1\n--all-ports\n--yes\n--app\n")
     }
 
     @Test func secondAddressSurvivesInteractiveRetry() async throws {
         let f = try Fixture()
         defer { f.clean() }
-        try f.helper("echo '[error:ssh_failed]'\nexit 1", version: "0.2.4")
+        try f.helper("echo '[error:ssh_failed]'\nexit 1")
         do {
             try await f.runner.run(target: "192.0.2.1", name: "Home", port: 8443,
                                    allPorts: false, fullTunnel: false, alternate: "2001:db8::2") { _ in }
@@ -135,14 +123,13 @@ struct ContinuitySetupTests {
             echo '[4/4]'
             echo '[ready]'
             """)
-        #expect(!f.runner.needsHomebrewInstall(dualStack: false) && f.runner.canInstall(dualStack: false))
         var updates = [String]()
         try await f.runner.run(target: "root@[2001:db8::1]", name: "My VPS", port: 9443,
                                allPorts: true, fullTunnel: true) { updates.append($0) }
         #expect(updates.count == 4)
         #expect(!updates.joined().contains("sensitive"))
         #expect(f.read("args") == "setup\nroot@[2001:db8::1]\n--name\nMy VPS\n--port\n9443\n--all-ports\n--full-tunnel\n--yes\n--app\n")
-        #expect(f.read("path")?.hasPrefix(f.directory.path + ":") == true)
+        #expect(f.read("path") == "/usr/bin:/bin:/usr/sbin:/sbin")
         #expect(throws: CLI.Failure.self) {
             try f.runner.terminalCommand(target: "test", name: "Home", port: 8443, allPorts: false, fullTunnel: false)
         }
@@ -158,51 +145,27 @@ struct ContinuitySetupTests {
         #expect(!command.contains("--yes") && !command.contains("--app"))
     }
 
-    @Test func upgradeUsesTheExistingHomebrewPrefix() async throws {
-        let first = try Fixture()
-        defer { first.clean() }
-        let second = try Fixture()
-        defer { second.clean() }
-        let runner = ContinuitySetup(cli: CLI(binary: first.directory.appendingPathComponent("celare")),
-                                     directories: [first.directory, second.directory])
-        try first.script("brew", "echo wrong > invoked\nexit 1")
-        try second.helper("exit 1", version: "0.2.1")
-        try second.script("brew", "echo \"$1\" > operation\n/bin/mv replacement continuity")
-        try second.helper("echo '[ready]'", file: "replacement")
-        try await runner.run(target: "test", name: "Home", port: 8443, allPorts: false, fullTunnel: false) { _ in }
-        #expect(first.read("invoked") == nil)
-        #expect(second.read("operation") == "upgrade\n")
-    }
-
-    @Test func installAndUpgradeAreVersionChecked() async throws {
-        for good in ["0.2.2", "v0.2.3", "0.10.0", "1.0.0"] { #expect(ContinuitySetup.supported(good)) }
-        for bad in ["0.1.0", "0.1.1", "0.1.9", "0.2.0", "v0.2.1", "0.2.2-rc1", "dev", "0.2", "0.2.01", "0.2.0 junk"] { #expect(!ContinuitySetup.supported(bad)) }
-        for old in [false, true] {
-            let f = try Fixture()
-            defer { f.clean() }
-            #expect(f.runner.needsHomebrewInstall(dualStack: false) && !f.runner.canInstall(dualStack: false))
-            if old {
-                let cellar = f.directory.appendingPathComponent("Cellar/continuity/0.1.0/bin", isDirectory: true)
-                try FileManager.default.createDirectory(at: cellar, withIntermediateDirectories: true)
-                try f.helper("exit 91", version: "0.1.0", file: "Cellar/continuity/0.1.0/bin/continuity")
-                try FileManager.default.createSymbolicLink(at: f.directory.appendingPathComponent("continuity"),
-                                                          withDestinationURL: cellar.appendingPathComponent("continuity"))
-            }
-            try f.script("brew", "echo \"$*\" > operation\n/bin/mv replacement continuity")
-            try f.helper("printf '%s\\n' \"$@\" > args\necho '[ready]'", file: "replacement")
-            #expect(f.runner.needsHomebrewInstall(dualStack: false) && f.runner.canInstall(dualStack: false))
-            try await f.runner.run(target: "test", name: "Home", port: 8443, allPorts: false, fullTunnel: false) { _ in }
-            #expect(f.read("operation") == (old ? "upgrade" : "install") + " mergemat/tap/continuity\n")
-            #expect(f.read("args") == "setup\ntest\n--name\nHome\n--port\n8443\n--yes\n--app\n")
-        }
+    @Test func relativeBundleResourcesResolveToTheInstalledCLI() async throws {
         let f = try Fixture()
         defer { f.clean() }
-        try f.script("brew", "/bin/mv replacement continuity")
-        try f.helper("echo touched > invoked", version: "0.1.0", file: "replacement")
-        await #expect(throws: CLI.Failure.self) {
-            try await f.runner.run(target: "test", name: "Home", port: 8443, allPorts: false, fullTunnel: false) { _ in }
+        try f.helper("echo '[ready]'")
+        let resources = URL(fileURLWithPath: f.directory.lastPathComponent, isDirectory: true,
+                            relativeTo: f.directory.deletingLastPathComponent())
+        let runner = ContinuitySetup(cli: CLI(binary: f.directory.appendingPathComponent("celare")), resources: resources)
+        try await runner.run(target: "test", name: "Home", port: 8444, allPorts: false, fullTunnel: false) { _ in }
+    }
+
+    @Test func missingBundledHelperNeverRunsHomebrew() async throws {
+        let f = try Fixture()
+        defer { f.clean() }
+        try f.script("brew", "touch called")
+        do {
+            try await f.runner.run(target: "test", name: "Home", port: 8444, allPorts: false, fullTunnel: false) { _ in }
+            Issue.record("Expected missing helper")
+        } catch let error as CLI.Failure {
+            #expect(error.code == "helper_missing")
         }
-        #expect(f.read("invoked") == nil)
+        #expect(f.read("called") == nil)
     }
 
     @Test func errorsStayPrivateAndSuccessNeedsAnAcknowledgement() async throws {
@@ -210,7 +173,7 @@ struct ContinuitySetupTests {
         defer { f.clean() }
         for code in ["ssh_failed", "routing_required", "routing_mismatch", "probe_failed", "admin_required", "profile_taken",
                      "no_ipv4_route", "no_ipv6_route", "no_default_route",
-                     "service_outdated", "config_invalid", "gateway_failed", "pairing_expired", "setup_failed", "private_key"] {
+                     "service_outdated", "config_invalid", "port_taken", "gateway_failed", "pairing_expired", "setup_failed", "private_key"] {
             try f.helper("echo 'SECRET'\necho '[error:\(code)]'\nexit 1")
             do {
                 try await f.runner.run(target: "test", name: "Home", port: 8443, allPorts: false, fullTunnel: false) { _ in }

@@ -59,3 +59,18 @@ link="continuity://test-device@192.0.2.10:8443?stream=1&udp=1"
 		t.Fatal("private pairing included in preview")
 	}
 }
+
+func TestFlowPreflightChecksDNSWithoutEditingRules(t *testing.T) {
+	h := newHarness(t)
+	if code, env := h.runJSON("config", "check", "--flow"); code != 0 || !env.OK {
+		t.Fatalf("default settings: %+v", env.Error)
+	}
+	source := "dns = [\"https://dns.example.com/dns-query\"]\n" + baseConfig
+	write(t, filepath.Join(h.dir, "config.toml"), source)
+	if code, env := h.runJSON("config", "check", "--flow"); code == 0 || env.Error == nil || env.Error.Code != "routing_required" || h.config() != source {
+		t.Fatalf("unexpected preflight result: %+v", env.Error)
+	}
+	if code, _ := h.runJSON("config", "check"); code != 0 {
+		t.Fatal("ordinary profile rejected")
+	}
+}

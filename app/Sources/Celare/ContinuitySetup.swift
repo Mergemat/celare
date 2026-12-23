@@ -7,46 +7,30 @@ import os
 /// only its fixed app protocol and never connects the new profile automatically.
 struct ContinuitySetup: Sendable {
     private let cli: CLI
-    private let directories: [URL]
+    private let resources: URL?
     private let interactiveHelper = OSAllocatedUnfairLock(initialState: Optional<URL>.none)
 
-    init(cli: CLI) {
-        self.init(cli: cli, directories: ["/opt/homebrew/bin", "/usr/local/bin"].map { URL(fileURLWithPath: $0) })
-    }
-
-    // Tests substitute private directories with fixture executables.
-    init(cli: CLI, directories: [URL]) {
+    init(cli: CLI, resources: URL? = Bundle.main.resourceURL) {
         self.cli = cli
-        self.directories = directories
+        // Bundle.resourceURL may be relative to the app while the CLI URL is absolute.
+        self.resources = resources?.absoluteURL
     }
 
-    private func executables(_ name: String) -> [URL] {
-        directories.map { $0.appendingPathComponent(name) }.filter {
-            FileManager.default.isExecutableFile(atPath: $0.path)
-                && (try? $0.resolvingSymlinksInPath().resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+    // Pairing is part of the app. Never search PATH or a Homebrew prefix
+    // for a different version of the installer.
+    private func bundledHelper() throws -> URL {
+        guard let resources, cli.binary.absoluteURL == resources.appendingPathComponent("celare") else {
+            throw CLI.Failure(code: "cli_missing", message: "Open the installed Celare app to pair your VPS.", hint: nil)
         }
-    }
-
-    // The form can inspect Homebrew links without running any code before
-    // submission. Always verify the executable itself before starting setup.
-    private static func outdated(_ helper: URL, dualStack: Bool) -> Bool {
-        let parts = helper.resolvingSymlinksInPath().pathComponents
-        guard let i = parts.lastIndex(of: "Cellar"), parts.count > i + 2, parts[i + 1] == "continuity" else { return false }
-        return !supported(String(parts[i + 2].prefix { $0 != "_" }), dualStack: dualStack)
-    }
-
-    static func supported(_ version: String, dualStack: Bool = false) -> Bool {
-        guard let match = version.wholeMatch(of: /v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)/),
-              let major = Int(match.1), let minor = Int(match.2), let patch = Int(match.3) else { return false }
-        return (major, minor, patch) >= (0, 2, dualStack ? 4 : 2)
-    }
-
-    func needsHomebrewInstall(dualStack: Bool) -> Bool {
-        !executables("continuity").contains { !Self.outdated($0, dualStack: dualStack) }
-    }
-
-    func canInstall(dualStack: Bool) -> Bool {
-        !needsHomebrewInstall(dualStack: dualStack) || !executables("brew").isEmpty
+        let helper = resources.appendingPathComponent("continuity")
+        for file in [cli.binary, helper] {
+            guard file.isFileURL, FileManager.default.isExecutableFile(atPath: file.path),
+                  (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else {
+                throw CLI.Failure(code: "helper_missing", message: "Celare’s pairing helper is missing.",
+                                  hint: "Reinstall Celare and try again.")
+            }
+        }
+        return helper
     }
 
     static func validate(target: String, name: String, port: Int, alternate: String = "") throws {
@@ -98,14 +82,6 @@ struct ContinuitySetup: Sendable {
         guard getuid() != 0, geteuid() != 0 else {
             throw CLI.Failure(code: "root", message: "Run Celare as your regular Mac user.", hint: nil)
         }
-        let dir = cli.binary.deletingLastPathComponent()
-        guard cli.binary.isFileURL, cli.binary.lastPathComponent == "celare",
-              !dir.path.contains(":"), dir.path.rangeOfCharacter(from: .controlCharacters) == nil,
-              FileManager.default.isExecutableFile(atPath: cli.binary.path),
-              (try? cli.binary.resolvingSymlinksInPath().resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
-              directories.contains(dir) || Bundle.main.url(forResource: "celare", withExtension: nil) == cli.binary else {
-            throw CLI.Failure(code: "cli_missing", message: "Couldn’t find Celare’s bundled command.", hint: "Reinstall Celare.")
-        }
         var args = ["setup", target, "--name", name, "--port", String(port)]
         if !alternate.isEmpty { args += ["--alternate", alternate] }
         if allPorts { args.append("--all-ports") }
@@ -113,46 +89,14 @@ struct ContinuitySetup: Sendable {
         return args
     }
 
-    private func path(for executable: URL) -> String {
-        [cli.binary.deletingLastPathComponent().path, executable.deletingLastPathComponent().path,
-         "/usr/bin", "/bin", "/usr/sbin", "/sbin"].joined(separator: ":")
-    }
-
-    private func verifiedHelper(dualStack: Bool) async throws -> URL? {
-        for helper in executables("continuity") {
-            let result = try await execute(helper, ["--version"], timeout: 5)
-            if result.success, let version = result.version, Self.supported(version, dualStack: dualStack) {
-                return helper
-            }
-        }
-        return nil
-    }
-
-    private func prepare(dualStack: Bool, progress: @escaping @MainActor @Sendable (String) -> Void) async throws -> URL {
-        if let helper = try await verifiedHelper(dualStack: dualStack) { return helper }
-        let existing = executables("continuity").map { $0.deletingLastPathComponent() }
-        let brews = executables("brew")
-        // An Intel installation can coexist with native Apple Silicon Homebrew.
-        let owner = brews.first { existing.contains($0.deletingLastPathComponent()) }
-        guard let brew = owner ?? brews.first else {
-            throw CLI.Failure(code: "brew_missing", message: "Homebrew is needed to install Continuity.",
-                              hint: "Install Homebrew and try again.")
-        }
-        await progress(owner == nil ? "Installing Continuity…" : "Updating Continuity…")
-        let result = try await execute(brew, [owner == nil ? "install" : "upgrade", "mergemat/tap/continuity"], timeout: 600)
-        guard result.success, let installed = try await verifiedHelper(dualStack: dualStack) else {
-            throw CLI.Failure(code: "install_failed", message: "Homebrew couldn’t prepare Continuity.",
-                              hint: "Check that Homebrew can install Continuity \(dualStack ? "0.2.4" : "0.2.2") or later.")
-        }
-        return installed
-    }
+    private let systemPath = "/usr/bin:/bin:/usr/sbin:/sbin"
 
     func run(target: String, name: String, port: Int, allPorts: Bool, fullTunnel: Bool, alternate: String = "",
              progress: @escaping @MainActor @Sendable (String) -> Void) async throws {
         interactiveHelper.withLock { $0 = nil }
         let args = try arguments(target: target, name: name, port: port, allPorts: allPorts, fullTunnel: fullTunnel, alternate: alternate)
         try Task.checkCancellation()
-        let helper = try await prepare(dualStack: !alternate.isEmpty, progress: progress)
+        let helper = try bundledHelper()
         let result = try await execute(helper, args + ["--yes", "--app"], timeout: 600, progress: progress)
         guard result.success, result.ready, result.error == nil else {
             if result.error == "ssh_failed" { interactiveHelper.withLock { $0 = helper } }
@@ -198,6 +142,9 @@ struct ContinuitySetup: Sendable {
         case "config_invalid":
             message = "Celare couldn’t use the current configuration."
             hint = "Review your profiles and routing settings in Celare."
+        case "port_taken":
+            message = "This gateway port is already in use."
+            hint = "Choose an unused port in Advanced and allow TCP and UDP on the VPS."
         case "gateway_failed":
             message = "The gateway couldn’t be installed."
             hint = "Check the VPS requirements and root SSH access, then try again."
@@ -210,16 +157,13 @@ struct ContinuitySetup: Sendable {
 
     private struct Output {
         var success = false
-        var version: String?
         var ready = false
         var error: String?
         var stage = 0
 
         mutating func consume(_ line: String) -> String? {
             ready = line == "[ready]"
-            if let match = line.wholeMatch(of: /continuity ([v0-9.]+)(?: \([A-Za-z0-9._-]+\))?/) {
-                version = String(match.1)
-            } else if let match = line.wholeMatch(of: /\[error:([a-z][a-z0-9_]{0,31})\]/) {
+            if let match = line.wholeMatch(of: /\[error:([a-z][a-z0-9_]{0,31})\]/) {
                 error = String(match.1)
             } else if stage < 4, line == "[\(stage + 1)/4]" || line.hasPrefix("[\(stage + 1)/4] ") {
                 stage += 1
@@ -239,15 +183,12 @@ struct ContinuitySetup: Sendable {
         process.arguments = args
         process.standardInput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
-        let isBrew = executable.lastPathComponent == "brew"
-        var keys = ["HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_CTYPE"]
-        if !isBrew { keys.append("SSH_AUTH_SOCK") }
+        let keys = ["HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_CTYPE", "SSH_AUTH_SOCK"]
         var environment = ProcessInfo.processInfo.environment.filter { keys.contains($0.key) }
-        environment["PATH"] = path(for: executable)
-        if isBrew { environment["NONINTERACTIVE"] = "1" }
+        environment["PATH"] = systemPath
         process.environment = environment
         let pipe = Pipe()
-        process.standardOutput = isBrew ? FileHandle.nullDevice : pipe
+        process.standardOutput = pipe
         let fd = pipe.fileHandleForReading.fileDescriptor
         guard fcntl(fd, F_SETFL, O_NONBLOCK) == 0 else { throw Self.failure("setup_failed") }
         do { try process.run() } catch { throw Self.failure("setup_failed") }
@@ -266,7 +207,7 @@ struct ContinuitySetup: Sendable {
                                       hint: "Check the gateway before trying again.")
                 }
                 let running = process.isRunning
-                let count = isBrew ? 0 : Darwin.read(fd, &buffer, buffer.count)
+                let count = Darwin.read(fd, &buffer, buffer.count)
                 if count > 0 {
                     for byte in buffer.prefix(count) {
                         if byte == 10 {
@@ -306,11 +247,11 @@ struct ContinuitySetup: Sendable {
     // confirmations and host-key verification to the interactive helper.
     func terminalCommand(target: String, name: String, port: Int, allPorts: Bool, fullTunnel: Bool, alternate: String = "") throws -> String {
         let args = try arguments(target: target, name: name, port: port, allPorts: allPorts, fullTunnel: fullTunnel, alternate: alternate)
-        guard let helper = interactiveHelper.withLock({ $0 }), executables("continuity").contains(helper) else {
+        guard let helper = interactiveHelper.withLock({ $0 }), try bundledHelper() == helper else {
             throw Self.failure("setup_failed")
         }
         let tokens = ["/usr/bin/env", "-u", "CELARE_CONFIG_DIR", "-u", "CELARE_SOCKET", "-u", "CELARE_CLI",
-                      "PATH=" + path(for: helper), helper.path] + args
+                      "PATH=" + systemPath, helper.path] + args
         return tokens.map { "'" + $0.replacingOccurrences(of: "'", with: "'\\''") + "'" }.joined(separator: " ")
     }
 
@@ -337,7 +278,7 @@ struct ContinuitySetup: Sendable {
             }
         } catch {
             try? fm.removeItem(at: directory)
-            throw CLI.Failure(code: "terminal_failed", message: "Couldn’t open Terminal.", hint: "Open Terminal and run continuity setup.")
+            throw CLI.Failure(code: "terminal_failed", message: "Couldn’t open Terminal.", hint: "Check that Terminal is available, then try again.")
         }
     }
 }

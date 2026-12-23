@@ -12,11 +12,11 @@ struct ContinuitySetupViewTests {
             case "$*" in
                 'nodes list --json')
                     if [ -f dual ]; then
-                        echo '{"data":[{"name":"My VPS","source":"config","protocol":"continuity","address":"192.0.2.1","port":8443,"continuityAlternate":"[2001:db8::4]:8443"}]}'
+                        echo '{"data":[{"name":"My VPS","source":"config","protocol":"continuity","transport":"flow","address":"192.0.2.1","port":8444,"continuityAlternate":"[2001:db8::4]:8444"}]}'
                     elif [ -f retry ]; then
-                        echo '{"data":[{"name":"My VPS","source":"config","protocol":"continuity","address":"192.0.2.1","port":8443,"fullTunnel":true}]}'
+                        echo '{"data":[{"name":"My VPS","source":"config","protocol":"continuity","transport":"flow","address":"192.0.2.1","port":8444,"fullTunnel":true}]}'
                     else
-                        echo '{"data":[{"name":"My VPS","source":"config","protocol":"continuity","address":"192.0.2.1","port":8443}]}'
+                        echo '{"data":[{"name":"My VPS","source":"config","protocol":"continuity","transport":"flow","address":"192.0.2.1","port":8444}]}'
                     fi ;;
                 'subs list --json') echo '{"data":[]}' ;;
                 *) exit 99 ;;
@@ -30,25 +30,27 @@ struct ContinuitySetupViewTests {
         var form = ContinuityForm()
         form.target = "root@192.0.2.1"
         form.alternate = " 2001:db8:0:0::4  "
-        #expect(form.advancedSummary == "8443 · Web only · IPv4 + IPv6")
+        #expect(form.advancedSummary == "8444 · Web only · IPv4 + IPv6")
         var node = NodeView(name: "My VPS", source: "config", protocol: "continuity", address: "192.0.2.1",
-                            port: 8443, transport: nil, security: nil)
+                            port: 8444, transport: nil, security: nil)
         #expect(!form.matchesAddresses(node))
-        node.continuityAlternate = "[2001:db8::4]:8443"
+        node.continuityAlternate = "[2001:db8::4]:8444"
         #expect(form.matchesAddresses(node))
         node.continuityAlternate = "[2001:db8::4]:9443"
         #expect(!form.matchesAddresses(node))
-        node.continuityAlternate = "[2001:db8::5]:8443"
+        node.continuityAlternate = "[2001:db8::5]:8444"
         #expect(!form.matchesAddresses(node))
         form.alternate = ""
         #expect(!form.matchesAddresses(node))
         node.continuityAlternate = nil
         #expect(form.matchesAddresses(node))
+        form.target = "192.0.2.2"
+        #expect(!form.matchesAddresses(node))
     }
 
     @Test func advancedSummaryReflectsTheCurrentForm() {
         var form = ContinuityForm()
-        #expect(form.advancedSummary == "8443 · Web only")
+        #expect(form.advancedSummary == "8444 · Web only")
         form.port = " 9443 "
         form.allPorts = true
         #expect(form.advancedSummary == "9443 · All public ports")
@@ -62,7 +64,7 @@ struct ContinuitySetupViewTests {
         defer { fixture.clean() }
         try fixture.helper("echo \"$*\" >> attempts\necho '[ready]'")
         let pairing = try makePairing(fixture)
-        #expect(pairing.form.profile == "My VPS" && pairing.form.gatewayPort == 8443)
+        #expect(pairing.form.profile == "My VPS" && pairing.form.gatewayPort == 8444)
         #expect(!pairing.form.fullTunnel && !pairing.form.allPorts && !pairing.advanced)
         pairing.start()
         #expect(pairing.task == nil && fixture.read("attempts") == nil)
@@ -74,21 +76,21 @@ struct ContinuitySetupViewTests {
         await pairing.task?.value
         #expect(pairing.stage == .paired && pairing.model.nodes.map(\.name) == ["My VPS"])
         #expect(pairing.model.chosen == "Existing")
-        #expect(fixture.read("attempts") == "setup vps-alias --name My VPS --port 8443 --yes --app\n")
+        #expect(fixture.read("attempts") == "setup vps-alias --name My VPS --port 8444 --yes --app\n")
         #expect(fixture.read("calls") == "nodes list --json\nsubs list --json\n")
     }
 
     @Test func reloadChecksTheEarlierPairingDeadline() async throws {
-        for (version, expiry) in [("0.2.6", "2037-01-02T03:04:05Z"), ("0.2.7", "2020-01-02T03:04:05Z")] {
+        for (valid, expiry) in [(true, "2037-01-02T03:04:05Z"), (false, "2020-01-02T03:04:05Z")] {
             let fixture = try Fixture()
             defer { fixture.clean() }
-            try fixture.helper("echo '[ready]'", version: version)
+            try fixture.helper("echo '[ready]'")
             let pairing = try makePairing(fixture)
             try fixture.script("celare", """
                 echo "$*" >> calls
                 case "$*" in
                     'nodes list --json')
-                        echo '{"data":[{"name":"My VPS","source":"config","protocol":"continuity","address":"192.0.2.1","port":8443,"continuityExpiresAt":"\(expiry)"}]}' ;;
+                        echo '{"data":[{"name":"My VPS","source":"config","protocol":"continuity","transport":"flow","address":"192.0.2.1","port":8444,"continuityExpiresAt":"\(expiry)"}]}' ;;
                     'subs list --json') echo '{"data":[]}' ;;
                     *) exit 99 ;;
                 esac
@@ -97,7 +99,7 @@ struct ContinuitySetupViewTests {
             pairing.form.target = "192.0.2.1"
             pairing.start()
             await pairing.task?.value
-            if version == "0.2.6" {
+            if valid {
                 #expect(pairing.expiresAt == ISO8601DateFormatter().date(from: expiry))
                 #expect(pairing.stage == .paired)
             } else if case .failed(let failure) = pairing.stage {
@@ -115,7 +117,7 @@ struct ContinuitySetupViewTests {
         for installSecond in [true, false] {
             let fixture = try Fixture()
             defer { fixture.clean() }
-            try fixture.helper((installSecond ? "touch dual\n" : "") + "echo '[ready]'", version: "0.2.4")
+            try fixture.helper((installSecond ? "touch dual\n" : "") + "echo '[ready]'")
             let pairing = try makePairing(fixture)
             pairing.model.chosen = "Existing"
             pairing.form.target = "192.0.2.1"
@@ -137,7 +139,7 @@ struct ContinuitySetupViewTests {
     @Test func missingRouteReloadsTheProfileForTestingLater() async throws {
         let fixture = try Fixture()
         defer { fixture.clean() }
-        try fixture.helper("echo '[error:no_ipv6_route]'\nexit 1", version: "0.2.4")
+        try fixture.helper("echo '[error:no_ipv6_route]'\nexit 1")
         let pairing = try makePairing(fixture)
         pairing.form.target = "2001:db8::4"
         pairing.model.chosen = "Existing"
@@ -194,6 +196,28 @@ struct ContinuitySetupViewTests {
         #expect(failure.hint?.contains("Gateway port and Access") == true)
         #expect(pairing.form.port == "9443" && !pairing.form.allPorts)
         #expect(pairing.form.profile == "My VPS" && fixture.read("calls") == nil)
+    }
+
+    @Test func olderTransportCannotConfirmAFlowPairing() async throws {
+        let fixture = try Fixture()
+        defer { fixture.clean() }
+        let pairing = try makePairing(fixture)
+        try fixture.helper("echo '[ready]'")
+        try fixture.script("celare", """
+            case "$*" in
+                'nodes list --json') echo '{"data":[{"name":"My VPS","source":"config","protocol":"continuity","transport":"session","address":"192.0.2.1","port":8444}]}' ;;
+                'subs list --json') echo '{"data":[]}' ;;
+                *) exit 99 ;;
+            esac
+            """)
+        pairing.form.target = "192.0.2.1"
+        pairing.start()
+        await pairing.task?.value
+        guard case .failed(let failure) = pairing.stage else {
+            Issue.record("Expected Flow profile verification to fail")
+            return
+        }
+        #expect(failure.code == "profile_unverified")
     }
 
     @Test func aReadyHelperCannotHideASavedRoutingMismatch() async throws {
