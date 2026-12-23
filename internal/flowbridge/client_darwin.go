@@ -43,14 +43,37 @@ func configure(fd, kind int) error {
 	if _, err := unix.FcntlInt(uintptr(fd), unix.F_SETFD, unix.FD_CLOEXEC); err != nil {
 		return err
 	}
-	if err := unix.SetNonblock(fd, true); err != nil || kind != unix.SOCK_DGRAM {
+	if err := unix.SetNonblock(fd, true); err != nil {
 		return err
 	}
-	// Darwin defaults to 2 KiB for unixgram sends. Allow a full UDP datagram.
-	if err := unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_SNDBUF, 1<<16); err != nil {
-		return err
+	if kind == unix.SOCK_STREAM {
+		// Darwin defaults to 8 KiB for AF_UNIX stream buffers, throttling high-speed
+		// local IPC between the router and packet core. Raise to 512 KiB (fallback 256 KiB).
+		for _, sz := range []int{512 << 10, 256 << 10, 128 << 10} {
+			if unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_SNDBUF, sz) == nil {
+				break
+			}
+		}
+		for _, sz := range []int{512 << 10, 256 << 10, 128 << 10} {
+			if unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_RCVBUF, sz) == nil {
+				break
+			}
+		}
+		return nil
 	}
-	return unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_RCVBUF, 1<<17)
+	if kind != unix.SOCK_DGRAM {
+		return nil
+	}
+	// Darwin defaults to 2 KiB for unixgram sends. Allow a full UDP datagram burst.
+	if err := unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_SNDBUF, 1<<18); err != nil {
+		if err := unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_SNDBUF, 1<<16); err != nil {
+			return err
+		}
+	}
+	if err := unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_RCVBUF, 1<<19); err != nil {
+		return unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_RCVBUF, 1<<17)
+	}
+	return nil
 }
 
 // Client serializes descriptor transfers, but waits for each acknowledgement
