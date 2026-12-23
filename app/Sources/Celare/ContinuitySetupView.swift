@@ -8,9 +8,12 @@ final class ContinuitySetupWindow: NSObject, NSWindowDelegate {
     private var window: NSWindow?
     private var pairing: ContinuityPairing?
 
-    func show(model: AppModel) {
+    func show(model: AppModel, updating: NodeView? = nil) {
+        if let pairing, !pairing.running, pairing.updating != updating {
+            window?.close()
+        }
         if window == nil {
-            let pairing = ContinuityPairing(model: model)
+            let pairing = ContinuityPairing(model: model, updating: updating)
             let fitter = WindowFitter(keepVisible: true)
             let content = ContinuitySetupView(pairing: pairing) { [weak self] in
                 self?.window?.performClose(nil)
@@ -20,7 +23,7 @@ final class ContinuitySetupWindow: NSObject, NSWindowDelegate {
             let window = NSWindow(contentRect: NSRect(origin: .zero, size: host.fittingSize),
                                   styleMask: [.titled, .closable, .miniaturizable],
                                   backing: .buffered, defer: false)
-            window.title = "Set up Continuity"
+            window.title = updating == nil ? "Set up Continuity" : "Update Gateway"
             window.titlebarAppearsTransparent = true
             window.backgroundColor = NSColor(Palette.paper)
             window.isReleasedWhenClosed = false
@@ -99,6 +102,20 @@ final class ContinuityPairing {
 
     let model: AppModel
     private let runner: ContinuitySetup
+    let updating: NodeView?
+    private(set) var version: String?
+    var blocked: String? {
+        guard updating != nil else { return nil }
+        if inUse { return "Switch to another VPN or disconnect before updating this gateway." }
+        if model.serviceMissing { return "Install the background service from the Celare menu first." }
+        if model.serviceOutdated { return "Click Update in the Celare menu to update the Mac service first. This can interrupt your VPN." }
+        if model.busy != nil || model.connecting != nil { return "Wait for the current VPN change to finish." }
+        return nil
+    }
+    private var inUse: Bool {
+        guard let updating, let tunnel = model.tunnel else { return false }
+        return tunnel.pending != nil || tunnel.isRecovering || (tunnel.hasSession && tunnel.node == updating.name)
+    }
     private(set) var task: Task<Void, Never>?
     var stage = Stage.editing
     private(set) var expiresAt: Date?
@@ -111,9 +128,14 @@ final class ContinuityPairing {
         }
     }
 
-    init(model: AppModel, runner: ContinuitySetup? = nil) {
+    init(model: AppModel, runner: ContinuitySetup? = nil, updating: NodeView? = nil) {
+        self.updating = updating
         self.model = model
         self.runner = runner ?? ContinuitySetup(cli: model.cli)
+        if let updating {
+            form = ContinuityForm(target: updating.address, name: updating.name, port: String(updating.port),
+                                  fullTunnel: updating.fullTunnel == true)
+        }
     }
 
     var running: Bool {
@@ -129,19 +151,24 @@ final class ContinuityPairing {
     }
 
     func start() {
-        guard !running, !form.host.isEmpty, !form.profile.isEmpty else { return }
+        guard !running, blocked == nil, !form.host.isEmpty, !form.profile.isEmpty else { return }
         let request = form
         expiresAt = nil
-        stage = .working("Preparing setup…")
+        version = nil
+        if updating != nil { model.busy = "Updating gateway…" }
+        stage = .working(updating == nil ? "Preparing setup…" : "Checking gateway…")
         task = Task {
             defer {
+                if updating != nil { model.busy = nil }
                 task = nil
                 confirmStop = false
             }
             do {
-                try await runner.run(target: request.host, name: request.profile, port: request.gatewayPort,
-                                     allPorts: request.allPorts, fullTunnel: request.fullTunnel,
-                                     alternate: request.secondIP) { message in
+                version = try await runner.run(
+                    target: request.host, name: request.profile, port: request.gatewayPort,
+                    allPorts: request.allPorts, fullTunnel: request.fullTunnel,
+                    alternate: request.secondIP, update: updating != nil
+                ) { message in
                     self.stage = .working(message)
                 }
                 // The profile can change between the helper finishing and
@@ -150,7 +177,8 @@ final class ContinuityPairing {
                       let node = model.nodes.first(where: { $0.name == request.profile }),
                       node.source == "config", node.protocol == "continuity", node.transport == "flow",
                       node.port == request.gatewayPort,
-                      request.matchesAddresses(node) else {
+                      updating.map({ $0.address == node.address && $0.continuityAlternate == node.continuityAlternate })
+                        ?? request.matchesAddresses(node) else {
                     fail(CLI.Failure(code: "profile_unverified", message: "Couldn’t verify the saved profile.",
                                      hint: "Check your profiles in Celare, then retry."))
                     return
@@ -168,6 +196,10 @@ final class ContinuityPairing {
                 expiresAt = node.continuityExpiresAt
                 stage = .paired
             } catch is CancellationError {
+                if updating != nil {
+                    fail(ContinuitySetup.failure("update_interrupted"))
+                    return
+                }
                 fail(CLI.Failure(code: "cancelled", message: "Setup stopped.",
                                  hint: "Installed components may remain. Retry with the same settings to resume."))
             } catch let error as CLI.Failure {
@@ -192,7 +224,7 @@ final class ContinuityPairing {
         guard case .failed(let failure) = stage, failure.code == "ssh_failed" else { return }
         do {
             try runner.openTerminal(target: form.host, name: form.profile, port: form.gatewayPort,
-                                    allPorts: form.allPorts, fullTunnel: form.fullTunnel, alternate: form.secondIP)
+                                    allPorts: form.allPorts, fullTunnel: form.fullTunnel, alternate: form.secondIP, update: updating != nil)
             stage = .terminal
         } catch let error as CLI.Failure {
             fail(error)
@@ -216,9 +248,13 @@ struct ContinuitySetupView: View {
             case .editing, .working, .failed:
                 header
                 VStack(alignment: .leading, spacing: 16) {
-                    fields
-                    if pairing.form.fullTunnel { routingWarning }
-                    requirements
+                    if let node = pairing.updating {
+                        updateFields(node)
+                    } else {
+                        fields
+                        if pairing.form.fullTunnel { routingWarning }
+                        requirements
+                    }
                 }
                 .disabled(pairing.running)
                 if case .failed(let failure) = pairing.stage {
@@ -234,6 +270,9 @@ struct ContinuitySetupView: View {
         .foregroundStyle(Palette.ink, Palette.muted)
         .background(Palette.paper)
         .onAppear { focused = .target }
+        .task {
+            if pairing.updating != nil { await pairing.model.refreshTunnel() }
+        }
         .onChange(of: pairing.stage) { _, stage in
             guard case .failed(let error) = stage else { return }
             switch error.code {
@@ -244,11 +283,12 @@ struct ContinuitySetupView: View {
             default: break
             }
         }
-        .alert("Stop setting up Continuity?", isPresented: $pairing.confirmStop) {
+        .alert(pairing.updating == nil ? "Stop setting up Continuity?" : "Stop updating this gateway?", isPresented: $pairing.confirmStop) {
             Button("Keep Going", role: .cancel) {}
-            Button("Stop Setup", role: .destructive) { pairing.stop() }
+            Button(pairing.updating == nil ? "Stop Setup" : "Stop Update", role: .destructive) { pairing.stop() }
         } message: {
-            Text("Components already installed on this Mac or your VPS will stay in place.")
+            Text(pairing.updating == nil ? "Components already installed on this Mac or your VPS will stay in place."
+                 : "An unconfirmed update will be rolled back on the VPS. Retry to check the installed version.")
         }
     }
 
@@ -266,8 +306,13 @@ struct ContinuitySetupView: View {
                 .frame(width: 44, height: 44)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 5) {
-                headline("Pair your VPS")
-                detail("Set up Flow and test it without switching VPNs.")
+                if let node = pairing.updating {
+                    headline("Update Gateway")
+                    detail(node.name + " · Port " + String(node.port))
+                } else {
+                    headline("Pair your VPS")
+                    detail("Set up Flow and test it without switching VPNs.")
+                }
             }
         }
     }
@@ -298,6 +343,21 @@ struct ContinuitySetupView: View {
                                          lineWidth: focused == field ? 1.5 : 0.75))
             .accessibilityLabel(label)
             .accessibilityHint(prompt)
+    }
+
+    private func updateFields(_ node: NodeView) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("VPS IP or SSH alias").fontWeight(.medium)
+            input("VPS IP or SSH alias", prompt: "Your server address or alias", text: $pairing.form.target, field: .target)
+            detail(node.transport == "flow"
+                   ? "Celare checks the installed version over SSH and restarts the gateway only if it needs an update."
+                   : "Celare will move this gateway to Flow and restart it. Your profile, certificates, access and routing stay the same.")
+            if !pairing.running, let blocked = pairing.blocked {
+                detail(blocked)
+            } else {
+                detail("If the HTTPS test fails, the gateway returns to its previous version.")
+            }
+        }
     }
 
     private var fields: some View {
@@ -423,13 +483,13 @@ struct ContinuitySetupView: View {
                     if case .failed = pairing.stage {
                         Text("Try Again")
                     } else {
-                        Text("Pair VPS")
+                        Text(pairing.updating == nil ? "Pair VPS" : "Update Gateway")
                     }
                 }
                 .buttonStyle(PrimaryBarStyle())
-                .frame(width: 112)
+                .frame(width: pairing.updating == nil ? 112 : 150)
                 .keyboardShortcut(.defaultAction)
-                .disabled(pairing.form.host.isEmpty || pairing.form.profile.isEmpty)
+                .disabled(pairing.blocked != nil || pairing.form.host.isEmpty || pairing.form.profile.isEmpty)
             }
         }
     }
@@ -441,8 +501,13 @@ struct ContinuitySetupView: View {
                 .font(.system(size: 42))
                 .foregroundStyle(Palette.blue)
                 .accessibilityHidden(true)
-            headline(paired ? "“\(pairing.form.profile)” is ready" : "Finish pairing in Terminal")
             if paired {
+                headline("“\(pairing.form.profile)” is ready")
+            } else {
+                headline(pairing.updating == nil ? "Finish pairing in Terminal" : "Finish updating in Terminal")
+            }
+            if paired {
+                if let version = pairing.version { detail(version) }
                 if let expiry = pairing.expiresAt {
                     detail("HTTPS verified · Expires \(expiry.formatted(date: .abbreviated, time: .shortened))")
                 } else {
@@ -457,7 +522,7 @@ struct ContinuitySetupView: View {
                     }
                 }
             } else {
-                detail("Sign in over SSH. The profile will appear in Celare.")
+                detail(pairing.updating == nil ? "Sign in over SSH. The profile will appear in Celare." : "Sign in over SSH and wait for the update to finish before reconnecting.")
             }
             if pairing.model.serviceMissing || pairing.model.serviceOutdated {
                 NoteCard(tint: .orange) {

@@ -18,13 +18,13 @@ link="continuity://test-device@192.0.2.10:8443?stream=1&udp=1"
 `
 	write(t, filepath.Join(h.dir, "config.toml"), source)
 	for _, args := range [][]string{
-		{"Mine", "session", "--check"}, {"Mine", "session"}, {"Mine", "unknown"}, {"Missing", "session"},
+		{"Mine", "session", "--check"}, {"Mine", "session"}, {"Mine", "flow"}, {"Mine", "flow", "--check"}, {"Mine", "unknown"}, {"Missing", "session"},
 	} {
 		code, env := h.runJSON(append([]string{"nodes", "transport"}, args...)...)
 		if code == 0 || env.Error == nil || h.config() != source {
 			t.Fatalf("unexpected success or edit for %v", args)
 		}
-		if args[0] == "Mine" && args[1] == "session" && env.Error.Code != "transport_check_failed" {
+		if args[0] == "Mine" && args[1] != "unknown" && env.Error.Code != "transport_check_failed" {
 			t.Fatalf("unexpected error %v", env.Error)
 		}
 		b, _ := json.Marshal(env)

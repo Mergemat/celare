@@ -210,4 +210,21 @@ struct ContinuitySetupTests {
         task.cancel()
         await #expect(throws: CancellationError.self) { try await task.value }
     }
+
+    @Test func gatewayUpdatesRequireAVersionAndConfirmation() async throws {
+        let fixture = try Fixture()
+        defer { fixture.clean() }
+        for body in ["[ready]", "[version:dev:0.3.2]", "[version:bad:0.3.2]\n[ready]",
+                     "[version:dev:0.3.2]\n[error:rolled_back]\n[ready]"] {
+            try fixture.helper("echo '\(body)'")
+            await #expect(throws: CLI.Failure.self) {
+                try await fixture.runner.run(target: "home", name: "Home", port: 8444, allPorts: false,
+                                             fullTunnel: false, update: true) { _ in }
+            }
+        }
+        try fixture.helper("echo '[version:0.3.2:0.3.2]'\necho '[ready]'")
+        let version = try await fixture.runner.run(target: "home", name: "Home", port: 8444, allPorts: false,
+                                                   fullTunnel: false, update: true) { _ in }
+        #expect(version == "Flow 0.3.2 is up to date")
+    }
 }

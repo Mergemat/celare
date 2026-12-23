@@ -77,11 +77,12 @@ struct ContinuitySetup: Sendable {
         }
     }
 
-    private func arguments(target: String, name: String, port: Int, allPorts: Bool, fullTunnel: Bool, alternate: String = "") throws -> [String] {
+    private func arguments(target: String, name: String, port: Int, allPorts: Bool, fullTunnel: Bool, alternate: String = "", update: Bool = false) throws -> [String] {
         try Self.validate(target: target, name: name, port: port, alternate: alternate)
         guard getuid() != 0, geteuid() != 0 else {
             throw CLI.Failure(code: "root", message: "Run Celare as your regular Mac user.", hint: nil)
         }
+        if update { return ["setup", target, "--name", name, "--upgrade-gateway"] }
         var args = ["setup", target, "--name", name, "--port", String(port)]
         if !alternate.isEmpty { args += ["--alternate", alternate] }
         if allPorts { args.append("--all-ports") }
@@ -91,17 +92,23 @@ struct ContinuitySetup: Sendable {
 
     private let systemPath = "/usr/bin:/bin:/usr/sbin:/sbin"
 
-    func run(target: String, name: String, port: Int, allPorts: Bool, fullTunnel: Bool, alternate: String = "",
-             progress: @escaping @MainActor @Sendable (String) -> Void) async throws {
+    @discardableResult
+    func run(target: String, name: String, port: Int, allPorts: Bool, fullTunnel: Bool, alternate: String = "", update: Bool = false,
+             progress: @escaping @MainActor @Sendable (String) -> Void) async throws -> String? {
         interactiveHelper.withLock { $0 = nil }
-        let args = try arguments(target: target, name: name, port: port, allPorts: allPorts, fullTunnel: fullTunnel, alternate: alternate)
+        let args = try arguments(target: target, name: name, port: port, allPorts: allPorts, fullTunnel: fullTunnel, alternate: alternate, update: update)
         try Task.checkCancellation()
         let helper = try bundledHelper()
         let result = try await execute(helper, args + ["--yes", "--app"], timeout: 600, progress: progress)
-        guard result.success, result.ready, result.error == nil else {
+        guard result.success, result.ready, result.error == nil, !update || result.version != nil else {
             if result.error == "ssh_failed" { interactiveHelper.withLock { $0 = helper } }
-            throw Self.failure(result.error ?? "setup_failed")
+            if update, result.error == "probe_failed" {
+                throw CLI.Failure(code: "probe_failed", message: "Flow didn’t pass the HTTPS test.",
+                                  hint: "Check the gateway firewall and internet connection, then try again.")
+            }
+            throw Self.failure(result.error ?? (update ? "update_interrupted" : "setup_failed"))
         }
+        return result.version
     }
 
     static func failure(_ code: String) -> CLI.Failure {
@@ -142,6 +149,27 @@ struct ContinuitySetup: Sendable {
         case "config_invalid":
             message = "Celare couldn’t use the current configuration."
             hint = "Review your profiles and routing settings in Celare."
+        case "profile_changed":
+            message = "Couldn’t verify this profile."
+            hint = "Check the saved gateway address and reopen Update Gateway."
+        case "gateway_active":
+            message = "This gateway is in use."
+            hint = "Switch to another VPN or disconnect, then try again."
+        case "newer_gateway":
+            message = "The gateway is newer than this app."
+            hint = "Update Celare first. The gateway was left unchanged."
+        case "unmanaged_gateway":
+            message = "Couldn’t match this gateway to the saved pairing."
+            hint = "Check the SSH destination. Only services installed by Continuity can be updated here."
+        case "rolled_back":
+            message = "Update failed. The previous gateway was restored."
+            hint = "Check the VPS and the network connection, then try again."
+        case "rollback_failed":
+            message = "The previous gateway couldn’t be restarted."
+            hint = "Check the Continuity service on your VPS before reconnecting."
+        case "update_interrupted":
+            message = "Couldn’t confirm the gateway version."
+            hint = "Check your SSH connection and retry the update."
         case "port_taken":
             message = "This gateway port is already in use."
             hint = "Choose an unused port in Advanced and allow TCP and UDP on the VPS."
@@ -156,6 +184,8 @@ struct ContinuitySetup: Sendable {
     }
 
     private struct Output {
+        let update: Bool
+        var version: String?
         var success = false
         var ready = false
         var error: String?
@@ -163,10 +193,18 @@ struct ContinuitySetup: Sendable {
 
         mutating func consume(_ line: String) -> String? {
             ready = line == "[ready]"
+            if update, let match = line.wholeMatch(of: /\[version:(dev|[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}):([0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6})\]/) {
+                version = match.1 == match.2 ? "Flow \(match.2) is up to date" : "Flow \(match.1) → \(match.2)"
+                return "Checking the Mac helper…"
+            }
             if let match = line.wholeMatch(of: /\[error:([a-z][a-z0-9_]{0,31})\]/) {
                 error = String(match.1)
             } else if stage < 4, line == "[\(stage + 1)/4]" || line.hasPrefix("[\(stage + 1)/4] ") {
                 stage += 1
+                if update {
+                    return ["Checking the saved pairing…", "Checking the gateway over SSH…",
+                            "Applying the update…", "Testing HTTPS through Flow…"][stage - 1]
+                }
                 return ["Preparing this Mac…", "Setting up the gateway…",
                         "Verifying the gateway and saving the profile…", "Testing the new profile…"][stage - 1]
             }
@@ -196,7 +234,7 @@ struct ContinuitySetup: Sendable {
         // Never wait for EOF from an inherited descriptor. Drain the pipe in
         // bounded chunks so a noisy child cannot block on a full pipe.
         let deadline = ContinuousClock.now + .seconds(timeout)
-        var output = Output()
+        var output = Output(update: args.contains("--upgrade-gateway"))
         var buffer = [UInt8](repeating: 0, count: 8192)
         var line = [UInt8]()
         do {
@@ -245,8 +283,8 @@ struct ContinuitySetup: Sendable {
     // Only the explicit Terminal action uses a shell. Quote every token,
     // including application paths with spaces or apostrophes. Leave both
     // confirmations and host-key verification to the interactive helper.
-    func terminalCommand(target: String, name: String, port: Int, allPorts: Bool, fullTunnel: Bool, alternate: String = "") throws -> String {
-        let args = try arguments(target: target, name: name, port: port, allPorts: allPorts, fullTunnel: fullTunnel, alternate: alternate)
+    func terminalCommand(target: String, name: String, port: Int, allPorts: Bool, fullTunnel: Bool, alternate: String = "", update: Bool = false) throws -> String {
+        let args = try arguments(target: target, name: name, port: port, allPorts: allPorts, fullTunnel: fullTunnel, alternate: alternate, update: update)
         guard let helper = interactiveHelper.withLock({ $0 }), try bundledHelper() == helper else {
             throw Self.failure("setup_failed")
         }
@@ -255,8 +293,8 @@ struct ContinuitySetup: Sendable {
         return tokens.map { "'" + $0.replacingOccurrences(of: "'", with: "'\\''") + "'" }.joined(separator: " ")
     }
 
-    func openTerminal(target: String, name: String, port: Int, allPorts: Bool, fullTunnel: Bool, alternate: String = "") throws {
-        let command = try terminalCommand(target: target, name: name, port: port, allPorts: allPorts, fullTunnel: fullTunnel, alternate: alternate)
+    func openTerminal(target: String, name: String, port: Int, allPorts: Bool, fullTunnel: Bool, alternate: String = "", update: Bool = false) throws {
+        let command = try terminalCommand(target: target, name: name, port: port, allPorts: allPorts, fullTunnel: fullTunnel, alternate: alternate, update: update)
         let fm = FileManager.default
         let directory = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         let script = directory.appendingPathComponent("Continuity.command")

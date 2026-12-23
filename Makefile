@@ -13,8 +13,8 @@
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null | sed 's/^v//')
 LDFLAGS := -s -w -X github.com/Mergemat/celare/internal/cli.Version=$(VERSION)
 DIST    := dist
-FLOW_VERSION := 0.3.1
-FLOW_SHA256 := cba5d932fbed66c36af3ca90f973e895352ca3279f416210db6b1b4afd5d5615
+FLOW_VERSION := 0.3.2
+FLOW_SHA256 := ceaefcd6de2d618586e68f5e490082e65c5cb8b7ed7863e774a5d6b26343355e
 FLOW_ARCHIVE := $(DIST)/continuity-$(FLOW_VERSION)-macos-universal.tar.gz
 APP     := $(DIST)/Celare.app
 # Keep SwiftPM and the packaged SDK metadata in sync when selecting an SDK.

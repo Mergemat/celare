@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-func TestSaveSession(t *testing.T) {
+func TestSaveTransport(t *testing.T) {
 	const src = `# Preserve the profile and personal rules
 default = "proxy"
 dns = ["https://1.1.1.1/dns-query"]
@@ -45,30 +45,37 @@ domains = ["example.test"]
 		}
 	}
 	put(src)
-	if err := SaveSession(dst, cfg(src), "Personal", true); err != nil {
+	if err := SaveTransport(dst, cfg(src), "Personal", "session"); err != nil {
 		t.Fatal(err)
 	}
 	want := strings.Replace(src, "&stream=1", "&session=1&stream=1", 1)
 	if read() != want {
 		t.Fatal("changed unrelated settings or lost comments")
 	}
-	if err := SaveSession(dst, cfg(want), "Personal", false); err != nil {
+	if err := SaveTransport(dst, cfg(want), "Personal", "exchange"); err != nil {
 		t.Fatal(err)
 	}
 	if read() != src {
 		t.Fatal("did not restore the original delivery options")
 	}
+	if err := SaveTransport(dst, cfg(src), "Personal", "flow"); err != nil {
+		t.Fatal(err)
+	}
+	flow := strings.Replace(strings.Replace(src, "&stream=1", "", 1), "&ports=1", "&flow=1&ports=1", 1)
+	if read() != flow {
+		t.Fatal("migration should change only the delivery options")
+	}
 	concurrent := strings.Replace(src, "192.0.2.1", "192.0.2.8", 1)
 	put(concurrent)
-	if err := SaveSession(dst, cfg(src), "Personal", true); err == nil || read() != concurrent {
+	if err := SaveTransport(dst, cfg(src), "Personal", "session"); err == nil || read() != concurrent {
 		t.Fatal("overwrote a concurrent edit")
 	}
 }
 
 func TestFlowCannotChangeTransport(t *testing.T) {
 	e := NodeEntry{Name: "Flow", Link: "continuity://device@192.0.2.1:8444?flow=1&udp=1"}
-	for _, on := range []bool{true, false} {
-		if got, err := e.WithSession(on); err == nil || got != e {
+	for _, mode := range []string{"session", "exchange"} {
+		if got, err := e.WithTransport(mode); err == nil || got != e {
 			t.Fatal("rewrote a Flow profile")
 		}
 	}

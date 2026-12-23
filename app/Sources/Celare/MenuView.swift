@@ -4,7 +4,7 @@ struct MenuView: View {
     @Bindable var model: AppModel
     /// False for snapshots: don't start polling the daemon.
     var live = true
-    var openContinuity: () -> Void = {}
+    var openContinuity: (NodeView?) -> Void = { _ in }
     @ViewState private var adding = false
     @ViewState private var input = ""
     @ViewState private var filter = ""
@@ -282,7 +282,7 @@ struct MenuView: View {
         filter = ""
         if input.isEmpty { adding = false }
         fitter.window?.orderOut(nil)
-        openContinuity()
+        openContinuity(nil)
     }
 
     private var continuityButton: some View {
@@ -474,7 +474,11 @@ struct MenuView: View {
                             testing: model.testingNodes.contains(node.name),
                             result: model.latency[node.name],
                             fastest: fastest == node.name,
-                            model: model)
+                            model: model,
+                            updateGateway: {
+                                fitter.window?.orderOut(nil)
+                                openContinuity(node)
+                            })
                         .disabled(model.busy != nil || model.connecting != nil || model.pauseProfileSelection)
                 }
             }

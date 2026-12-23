@@ -81,6 +81,7 @@ struct NodeRow: View {
     /// Its time is the best one measured.
     let fastest: Bool
     let model: AppModel
+    let updateGateway: () -> Void
 
     var body: some View {
         let warning = node.pairingWarning(now: .now)
@@ -112,6 +113,10 @@ struct NodeRow: View {
                 .disabled(model.tunnel?.pending != nil)
             if model.canTry(node) {
                 Button("Switch for 1 Minute…") { model.prepareTrial(node) }
+            }
+            if node.source == "config" && node.protocol == "continuity" {
+                Button("Update Gateway…", action: updateGateway)
+                    .disabled(model.tunnel?.pending != nil)
             }
             if node.supportsSessionChoice {
                 Menu("Transport") {

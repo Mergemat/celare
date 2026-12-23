@@ -10,32 +10,47 @@ import (
 	"github.com/Mergemat/celare/internal/node"
 )
 
-// WithSession changes only the transport bit. Keep the existing UDP
-// delivery selection so turning it back off restores the original mode.
-func (e NodeEntry) WithSession(on bool) (NodeEntry, error) {
+// WithTransport preserves the device, both endpoints and access policy.
+// Migration to Flow discards the old delivery switches in one edit.
+func (e NodeEntry) WithTransport(mode string) (NodeEntry, error) {
 	n, err := e.Parse()
 	if err != nil || n.Protocol != node.Continuity {
 		return e, errors.New("choose a manual Continuity profile")
-	}
-	if n.Packet.Flow {
-		return e, errors.New("Flow requires its own gateway and cannot switch transports")
-	}
-	if n.Packet.Session == on {
-		return e, nil
-	}
-	n.Packet.Session = on
-	if err := n.ValidateContinuity(); err != nil {
-		return e, err
 	}
 	u, err := url.Parse(e.Link)
 	if err != nil {
 		return e, errors.New("invalid Continuity profile")
 	}
 	q := u.Query()
-	if on {
-		q.Set("session", "1")
-	} else {
-		q.Del("session")
+	switch mode {
+	case "flow":
+		if n.Packet.Flow {
+			return e, nil
+		}
+		n.Packet = node.PacketOptions{Flow: true, UDP: n.Packet.UDP, Extended: n.Packet.Extended, Alternate: n.Packet.Alternate}
+		for _, key := range []string{"session", "stream", "queue", "repair", "retry"} {
+			q.Del(key)
+		}
+		q.Set("flow", "1")
+	case "session", "exchange":
+		if n.Packet.Flow {
+			return e, errors.New("a Flow gateway cannot switch transports")
+		}
+		on := mode == "session"
+		if n.Packet.Session == on {
+			return e, nil
+		}
+		n.Packet.Session = on
+		if on {
+			q.Set("session", "1")
+		} else {
+			q.Del("session")
+		}
+	default:
+		return e, errors.New("invalid transport")
+	}
+	if err := n.ValidateContinuity(); err != nil {
+		return e, err
 	}
 	u.RawQuery = q.Encode()
 	newEntry := e
@@ -49,9 +64,9 @@ func (e NodeEntry) WithSession(on bool) (NodeEntry, error) {
 
 var profileLink = regexp.MustCompile(`^(\s*link\s*=\s*)("(?:\\.|[^"\\])*"|'[^']*')(\s*(?:#.*)?)$`)
 
-// SaveSession rechecks the configuration after the offline profile was
+// SaveTransport rechecks the configuration after the offline profile was
 // verified. Never replace another pairing or write stale routing rules.
-func SaveSession(path string, verified Config, name string, on bool) error {
+func SaveTransport(path string, verified Config, name, mode string) error {
 	return edit(path, func(lines []string) ([]string, error) {
 		current, err := Parse([]byte(strings.Join(lines, "\n")))
 		if err != nil || !reflect.DeepEqual(current, verified) {
@@ -66,7 +81,7 @@ func SaveSession(path string, verified Config, name string, on bool) error {
 			if e.Name != name {
 				continue
 			}
-			candidate, err := e.WithSession(on)
+			candidate, err := e.WithTransport(mode)
 			if err != nil {
 				return nil, err
 			}

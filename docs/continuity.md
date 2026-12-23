@@ -9,6 +9,18 @@ Celare for Mac includes Continuity Flow. You need the Celare app and a Linux VPS
 
 Pairing leaves your current VPN connected. Each side creates its own private key and exchanges only its public certificate over SSH. Celare includes the matching Linux gateway, so the VPS needs no extra download.
 
+## Update an existing gateway
+
+Installing a new Celare leaves your VPS running. Update each gateway when a brief restart is convenient.
+
+1. Choose **Update** in the Celare menu if the Mac background service needs it. Switch away from the VPN you want to update or disconnect.
+2. Right-click its saved profile and choose **Update Gateway…**. Keep the saved IP or enter your root SSH alias.
+3. Click **Update Gateway**. Approve the Mac helper if asked. Wait for the installed version and **HTTPS verified** before reconnecting.
+
+Celare checks the service and both certificates over SSH. A current gateway needs no restart. An older managed gateway moves to Flow on the same port with the same keys, access and routing rules. Only the selected profile changes. The update does not renew certificates or change firewall rules.
+
+If startup or the HTTPS test fails, the VPS tries to restore the previous gateway. The updated Mac helper stays installed. If SSH drops before confirmation, retry **Update Gateway** to check the result. Custom services and mismatched pairings are left untouched.
+
 ## Advanced settings
 
 | Setting | When to change it |
@@ -34,4 +46,4 @@ Right-click a profile that uses your rules and choose **Switch for 1 Minute…**
 
 Pairings last 90 days. Celare warns during the last seven days. Before expiry, pair a replacement on a new port with a new name, test it and switch over. Retrying an existing pairing does not renew it.
 
-Removing a profile on the Mac leaves the gateway on the VPS. Each gateway has a separate systemd service named `continuity-flow-PORT.service` and a matching directory under `/opt`. After switching away, disable the old service and close its firewall port if you no longer need it.
+Removing a profile on the Mac leaves the gateway on the VPS. Upgraded gateways keep their original service names. New gateways have a systemd service named `continuity-flow-PORT.service` and a matching directory under `/opt`. After switching away, disable the old service and close its firewall port if you no longer need it.

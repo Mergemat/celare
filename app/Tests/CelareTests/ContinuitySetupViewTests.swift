@@ -288,4 +288,28 @@ struct ContinuitySetupViewTests {
         }
         #expect(failure.code == "cancelled")
     }
+
+    @Test func updatingUsesTheExistingProfileOnlyWhenIdle() async throws {
+        let fixture = try Fixture()
+        defer { fixture.clean() }
+        try fixture.helper("echo \"$*\" >> attempts\necho '[version:0.2.6:0.3.2]'\necho '[ready]'")
+        let model = try makePairing(fixture).model
+        let node = NodeView(name: "My VPS", source: "config", protocol: "continuity", address: "192.0.2.1",
+                            port: 8444, transport: "exchange", security: nil)
+        let pairing = ContinuityPairing(model: model, runner: fixture.runner, updating: node)
+        #expect(pairing.form.host == node.address && pairing.form.profile == node.name)
+        model.tunnel = Tunnel(state: "up", node: node.name, since: .now, pending: nil,
+                              version: "test", lastNode: node.name, system: nil)
+        pairing.start()
+        #expect(pairing.blocked != nil && pairing.task == nil && fixture.read("attempts") == nil)
+        model.tunnel = nil
+        model.chosen = "Other"
+        pairing.form.target = "home"
+        pairing.start()
+        #expect(model.busy != nil)
+        await pairing.task?.value
+        #expect(pairing.stage == .paired && pairing.version == "Flow 0.2.6 → 0.3.2")
+        #expect(model.chosen == "Other" && model.busy == nil)
+        #expect(fixture.read("attempts") == "setup home --name My VPS --upgrade-gateway --yes --app\n")
+    }
 }

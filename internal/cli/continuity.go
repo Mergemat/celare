@@ -9,12 +9,13 @@ import (
 
 	"github.com/Mergemat/celare/internal/config"
 	"github.com/Mergemat/celare/internal/library"
+	"github.com/Mergemat/celare/internal/probe"
 	"github.com/Mergemat/celare/internal/system"
 	"github.com/spf13/cobra"
 )
 
 // The isolated packet core acknowledges readiness only after checking
-// gateway identity, transport and device grants. No app request is sent.
+// gateway identity, transport and grants. Flow also needs a real HTTPS test.
 func (a *app) verifyTransport(ctx context.Context, cfg config.Config, entry config.NodeEntry) error {
 	n, err := entry.Parse()
 	if err != nil {
@@ -35,24 +36,32 @@ func (a *app) verifyTransport(ctx context.Context, cfg config.Config, entry conf
 	if err != nil {
 		return err
 	}
+	if n.Packet.Flow {
+		result := p.Test(ctx, probe.DefaultURL, 15*time.Second)
+		if !result.OK {
+			p.Close()
+			return errors.New("Flow HTTPS test failed")
+		}
+	}
 	return p.Close()
 }
 
 func (a *app) nodesTransportCmd() *cobra.Command {
 	var check bool
 	cmd := &cobra.Command{
-		Use:   "transport <node> session|exchange",
+		Use:   "transport <node> flow|session|exchange",
 		Short: "Verify and save a Continuity transport without switching the active VPN",
-		Long: `Session shares one padded TLS connection for TCP, UDP and tunnel DNS.
+		Long: `Flow verifies an upgraded gateway over HTTPS before saving the profile.
+Session shares one padded TLS connection for TCP, UDP and tunnel DNS.
 It can resume brief interruptions. Exchange may use several paths and supports
 live network changes. The saved choice takes effect on the next connection.
 Use --check to verify without saving.`,
-		Args: exactArgs(2, "a Continuity node name and session or exchange"),
+		Args: exactArgs(2, "a Continuity node name and transport"),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if args[1] != "session" && args[1] != "exchange" {
-				return usageError{errors.New("choose session or exchange")}
+			if args[1] != "flow" && args[1] != "session" && args[1] != "exchange" {
+				return usageError{errors.New("choose flow, session or exchange")}
 			}
-			on := args[1] == "session"
+			mode := args[1]
 			cfg, err := a.loadConfig()
 			if err != nil {
 				return err
@@ -61,12 +70,12 @@ Use --check to verify without saving.`,
 				if e.Name != args[0] {
 					continue
 				}
-				next, err := e.WithSession(on)
+				next, err := e.WithTransport(mode)
 				if err != nil {
 					return failure("incompatible_profile", err.Error(), "")
 				}
 				if err = a.verifyTransport(cmd.Context(), cfg, next); err != nil {
-					return failure("transport_check_failed", "Could not verify the selected transport. The saved profile is unchanged.", "Check that the gateway and packet core support it. Session needs Continuity 0.2.9 or later.")
+					return failure("transport_check_failed", "Could not verify the selected transport. The saved profile is unchanged.", "Check that the gateway and packet core support it.")
 				}
 				if err = cmd.Context().Err(); err != nil {
 					return err
@@ -75,12 +84,12 @@ Use --check to verify without saving.`,
 				if changed {
 					// Earlier services cannot load a profile with session=1. A
 					// check and a switch back to Exchange must still work.
-					if on {
+					if mode != "exchange" {
 						if t, err := a.client().Tunnel(cmd.Context()); err == nil && t.Version != Version {
-							return failure("service_outdated", "Update the Celare service before saving Session. The profile is unchanged.", "Run celare service install")
+							return failure("service_outdated", "Update the Celare service before changing transport. The profile is unchanged.", "Run celare service install")
 						}
 					}
-					if err = config.SaveSession(a.configPath(), cfg, e.Name, on); err != nil {
+					if err = config.SaveTransport(a.configPath(), cfg, e.Name, mode); err != nil {
 						return failure("profile_changed", err.Error(), "")
 					}
 				}
