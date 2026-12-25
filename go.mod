@@ -4,8 +4,9 @@ go 1.27.5
 
 require (
 	github.com/BurntSushi/toml v1.6.0
-	github.com/Mergemat/continuity v0.3.3
+	github.com/Mergemat/continuity v0.4.0
 	github.com/google/go-cmp v0.7.0
+	github.com/refraction-networking/utls v1.8.3-0.20261108164504-a13c59ffe98b
 	github.com/spf13/cobra v1.10.2
 	github.com/xtls/xray-core v1.260327.1-0.20261211233457-ea4ba94dc7e6
 	golang.org/x/net v0.65.0
@@ -41,7 +42,6 @@ require (
 	github.com/pion/transport/v5 v5.1.7 // indirect
 	github.com/pires/go-proxyproto v0.16.0 // indirect
 	github.com/quic-go/qpack v0.6.0 // indirect
-	github.com/refraction-networking/utls v1.8.3-0.20261108164504-a13c59ffe98b // indirect
 	github.com/robfig/cron/v3 v3.0.1 // indirect
 	github.com/spf13/pflag v1.1.0 // indirect
 	github.com/vishvananda/netlink v1.3.1 // indirect

@@ -451,6 +451,7 @@ func (a *app) serviceFlowCmd() *cobra.Command {
 			if !managedFlows {
 				return exitCode(exitError)
 			}
+			flowcore.SetClientTLSDialer(flowChromeTLSDialer)
 			if err := flowcore.RunManagedFlows(cmd.Context(), os.Stdin, os.Stdout, 3); err != nil {
 				fmt.Fprintln(os.Stderr, err)
 				return exitCode(exitError)

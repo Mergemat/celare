@@ -65,7 +65,32 @@ func openFlowProbe(startup context.Context, plan PacketPlan, dir string, target 
 		case <-ctx.Done():
 		}
 	}()
+	// Pre-warm the DoH HTTP/2 connection during Open so latency probes measure
+	// one target request (comparable to Xray) instead of two cold TLS handshakes.
+	f.warmDoH(startup)
 	return &PacketProbe{flow: f, core: core, ctx: ctx, cancel: cancel, extended: plan.Node.Packet.Extended}, nil
+}
+
+// warmDoH establishes and caches the HTTP/2 connection to the DoH resolver
+// using a minimal root NS query. Failures are ignored so offline fixtures work.
+func (f *flowProbe) warmDoH(parent context.Context) {
+	ctx, cancel := context.WithTimeout(parent, 2*time.Second)
+	defer cancel()
+	// Minimal RFC 1035 DNS query: ID=0x0001, RD=1, QDCOUNT=1, QNAME=".", QTYPE=NS(2), QCLASS=IN(1).
+	query := []byte{0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x01}
+	const mime = "application/dns-message"
+	req, err := http.NewRequestWithContext(ctx, "POST", "https://"+f.resolver.String()+"/dns-query", bytes.NewReader(query))
+	if err != nil {
+		return
+	}
+	req.Header.Set("Content-Type", mime)
+	req.Header.Set("Accept", mime)
+	resp, err := f.doh.RoundTrip(req)
+	if err != nil {
+		return
+	}
+	io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	resp.Body.Close()
 }
 
 func (f *flowProbe) close() {

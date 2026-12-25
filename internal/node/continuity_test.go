@@ -127,13 +127,16 @@ func TestContinuitySession(t *testing.T) {
 
 func TestFlowLink(t *testing.T) {
 	const base = "continuity://mac@[2001:db8::1]:8444?flow=1&udp=1&ports=1"
-	n, err := ParseLink(base + "&alt=192.0.2.1:8444#Home")
-	if err != nil || !n.Packet.Flow || !n.Packet.UDP || !n.Packet.Extended || n.Packet.Session || n.Name != "Home" {
+	n, err := ParseLink(base + "&alt=192.0.2.1:8444&cover=www.icloud.com#Home")
+	if err != nil || !n.Packet.Flow || !n.Packet.UDP || !n.Packet.Extended || n.Packet.Session || n.Packet.CoverSNI != "www.icloud.com" || n.Name != "Home" {
 		t.Fatal(n, err)
 	}
-	for _, bad := range []string{"session=1", "stream=1", "retry=1", "repair=1", "queue=1", "flow=1", "alt=192.0.2.1:8443"} {
+	for _, bad := range []string{"session=1", "stream=1", "retry=1", "repair=1", "queue=1", "flow=1", "alt=192.0.2.1:8443", "cover=1.1.1.1", "cover=bad/host", "cover=localhost"} {
 		if _, err := ParseLink(base + "&" + bad); err == nil {
 			t.Errorf("accepted %s", bad)
 		}
+	}
+	if _, err := ParseLink("continuity://mac@192.0.2.1:8443?udp=1&cover=www.icloud.com"); err == nil {
+		t.Error("accepted cover on non-Flow link")
 	}
 }

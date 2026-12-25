@@ -16,6 +16,7 @@ type PacketOptions struct {
 	Session    bool   `json:"session,omitempty"`
 	Extended   bool   `json:"extended,omitempty"`
 	Alternate  string `json:"alternate,omitempty"`
+	CoverSNI   string `json:"coverSNI,omitempty"`
 	UDP        bool   `json:"udp,omitempty"`
 	UDPRepair  bool   `json:"udpRepair,omitempty"`
 	UDPStream  bool   `json:"udpStream,omitempty"`
@@ -23,7 +24,10 @@ type PacketOptions struct {
 	QueueStart bool   `json:"queueStart,omitempty"`
 }
 
-var deviceName = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$")
+var (
+	deviceName = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$")
+	coverHost  = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+$`)
+)
 
 func continuityLink(u *url.URL, port int) (Node, error) {
 	q, err := url.ParseQuery(u.RawQuery)
@@ -38,7 +42,7 @@ func continuityLink(u *url.URL, port int) (Node, error) {
 			return Node{}, errors.New("invalid continuity option")
 		}
 		switch key {
-		case "alt":
+		case "alt", "cover":
 		case "udp", "repair", "stream", "retry", "queue", "ports", "session", "flow":
 			if values[0] != "1" {
 				return Node{}, errors.New("continuity switches require 1")
@@ -51,7 +55,7 @@ func continuityLink(u *url.URL, port int) (Node, error) {
 		Packet: PacketOptions{
 			Flow:      q.Get("flow") == "1",
 			Session:   q.Get("session") == "1",
-			Alternate: q.Get("alt"), UDP: q.Get("udp") == "1",
+			Alternate: q.Get("alt"), CoverSNI: q.Get("cover"), UDP: q.Get("udp") == "1",
 			UDPRepair: q.Get("repair") == "1", UDPStream: q.Get("stream") == "1",
 			UDPRetry:   q.Get("retry") == "1",
 			QueueStart: q.Get("queue") == "1", Extended: q.Get("ports") == "1",
@@ -89,6 +93,14 @@ func (n Node) ValidateContinuity() error {
 	}
 	if n.Packet.UDPRepair && n.Packet.UDPStream {
 		return errors.New("continuity repair and stream cannot be combined")
+	}
+	if n.Packet.CoverSNI != "" {
+		if !n.Packet.Flow || len(n.Packet.CoverSNI) > 253 || !coverHost.MatchString(n.Packet.CoverSNI) {
+			return errors.New("continuity cover requires flow=1 and a valid domain name")
+		}
+		if _, err := netip.ParseAddr(n.Packet.CoverSNI); err == nil {
+			return errors.New("continuity cover must be a domain name, not an IP")
+		}
 	}
 	if n.Packet.Alternate != "" {
 		a, err := netip.ParseAddrPort(n.Packet.Alternate)

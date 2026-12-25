@@ -325,6 +325,9 @@ func (p PacketPlan) coreConfig(configDir string) map[string]any {
 		cfg["dns_link_local"] = true
 		cfg["queue_start"] = p.Node.Packet.QueueStart
 	}
+	if p.Node.Packet.CoverSNI != "" {
+		cfg["cover_sni"] = p.Node.Packet.CoverSNI
+	}
 	if p.Node.Packet.Session {
 		cfg["session"] = true
 	}
