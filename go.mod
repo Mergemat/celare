@@ -4,7 +4,7 @@ go 1.27.5
 
 require (
 	github.com/BurntSushi/toml v1.6.0
-	github.com/Mergemat/continuity v0.4.0
+	github.com/Mergemat/continuity v0.4.1
 	github.com/google/go-cmp v0.7.0
 	github.com/refraction-networking/utls v1.8.3-0.20261108164504-a13c59ffe98b
 	github.com/spf13/cobra v1.10.2
