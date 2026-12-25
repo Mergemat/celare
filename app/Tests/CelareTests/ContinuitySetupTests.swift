@@ -17,14 +17,36 @@ struct ContinuitySetupTests {
         }
 
         func script(_ name: String, _ body: String) throws {
-            let file = directory.appendingPathComponent(name)
+            let target = name == "celare" ? "celare-cli" : name
+            let file = directory.appendingPathComponent(target)
             let script = "#!/bin/sh\nset -eu\ncd \"${0%/*}\"\n" + body + "\n"
             try Data(script.utf8).write(to: file)
             try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: file.path)
+            if name == "celare" {
+                try writeDispatcher()
+            }
         }
 
         func helper(_ body: String) throws {
-            try script("continuity", body)
+            try Data().write(to: directory.appendingPathComponent("continuity-gateways.tar.gz"))
+            try script("continuity-helper", body)
+            try writeDispatcher()
+        }
+
+        private func writeDispatcher() throws {
+            let file = directory.appendingPathComponent("celare")
+            let body = """
+                #!/bin/sh
+                set -eu
+                dir="${0%/*}"
+                if [ "${1-}" = "continuity" ] && [ -x "$dir/continuity-helper" ]; then
+                    shift
+                    exec "$dir/continuity-helper" "$@"
+                fi
+                exec "$dir/celare-cli" "$@"
+                """
+            try Data(body.utf8).write(to: file)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: file.path)
         }
 
         func read(_ file: String) -> String? {
@@ -38,7 +60,7 @@ struct ContinuitySetupTests {
         let f = try Fixture()
         defer { f.clean() }
         try f.script("brew", "echo touched > invoked")
-        try f.script("continuity", "echo touched > invoked")
+        try f.helper("echo touched > invoked")
         for target in ["root@example.test", "work-box", "root@192.0.2.1", "root@[2001:db8::1]", "2001:db8::2"] {
             try ContinuitySetup.validate(target: target, name: "東京 3_Main.home", port: 1024)
         }
@@ -104,7 +126,7 @@ struct ContinuitySetupTests {
         } catch let error as CLI.Failure { #expect(error.code == "ssh_failed") }
         let command = try f.runner.terminalCommand(target: "192.0.2.1", name: "Home", port: 8443,
                                                   allPorts: false, fullTunnel: false, alternate: "2001:db8::2")
-        #expect(command.contains("'--alternate' '2001:db8::2'"))
+        #expect(command.contains("'continuity' 'setup'") && command.contains("'--alternate' '2001:db8::2'"))
     }
 
     @Test func setupUsesValidatedArgumentsAndBoundedProgress() async throws {

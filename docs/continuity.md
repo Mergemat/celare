@@ -4,7 +4,7 @@ Celare for Mac includes Continuity Flow. You need the Celare app and a Linux VPS
 
 1. Open Celare in the menu bar and choose **+ → Set up Continuity**.
 2. Enter the VPS IP or an SSH alias configured to sign in as root. Keep **My VPS** or choose a profile name.
-3. Click **Pair VPS**. Approve the Flow helper if macOS asks. If SSH needs a password or a first-time host check, choose **Continue in Terminal**. Verify the fingerprint with your provider before accepting the host.
+3. Click **Pair VPS**. If SSH needs a password or a first-time host check, choose **Continue in Terminal**. Verify the fingerprint with your provider before accepting the host.
 4. After the HTTPS test passes, select the saved profile and connect when ready.
 
 Pairing leaves your current VPN connected. Each side creates its own private key and exchanges only its public certificate over SSH. Celare includes the matching Linux gateway, so the VPS needs no extra download.
@@ -15,11 +15,11 @@ Installing a new Celare leaves your VPS running. Update each gateway when a brie
 
 1. Choose **Update** in the Celare menu if the Mac background service needs it. Switch away from the VPN you want to update or disconnect.
 2. Right-click its saved profile and choose **Update Gateway…**. Keep the saved IP or enter your root SSH alias.
-3. Click **Update Gateway**. Approve the Mac helper if asked. Wait for the installed version and **HTTPS verified** before reconnecting.
+3. Click **Update Gateway**. Wait for the installed version and **HTTPS verified** before reconnecting.
 
 Celare checks the service and both certificates over SSH. A current gateway needs no restart. An older managed gateway moves to Flow on the same port with the same keys, access and routing rules. Only the selected profile changes. The update does not renew certificates or change firewall rules.
 
-If startup or the HTTPS test fails, the VPS tries to restore the previous gateway. The updated Mac helper stays installed. If SSH drops before confirmation, retry **Update Gateway** to check the result. Custom services and mismatched pairings are left untouched.
+If startup or the HTTPS test fails, the VPS tries to restore the previous gateway. If SSH drops before confirmation, retry **Update Gateway** to check the result. Custom services and mismatched pairings are left untouched.
 
 ## Advanced settings
 

@@ -17,7 +17,11 @@ import (
 type StartRouter func(config []byte, control *os.File, directIndex int) (Engine, error)
 
 func startRoutedPacket(plan PacketPlan, binary, configDir string, cred *syscall.Credential, diagnostics io.Writer, start StartRouter) (PacketEngine, error) {
-	p, err := prepareRoutedPacket(context.Background(), plan, binary, configDir, cred, diagnostics, start)
+	return startRoutedPacketCommand(plan, plan.scriptCommand(binary), configDir, cred, diagnostics, start)
+}
+
+func startRoutedPacketCommand(plan PacketPlan, target coreCommand, configDir string, cred *syscall.Credential, diagnostics io.Writer, start StartRouter) (PacketEngine, error) {
+	p, err := prepareRoutedPacketCommand(context.Background(), plan, target, configDir, cred, diagnostics, start)
 	if err != nil {
 		return nil, err
 	}
@@ -35,6 +39,10 @@ type preparedRouted struct {
 }
 
 func prepareRoutedPacket(ctx context.Context, plan PacketPlan, binary, configDir string, cred *syscall.Credential, diagnostics io.Writer, start StartRouter) (*preparedRouted, error) {
+	return prepareRoutedPacketCommand(ctx, plan, plan.scriptCommand(binary), configDir, cred, diagnostics, start)
+}
+
+func prepareRoutedPacketCommand(ctx context.Context, plan PacketPlan, target coreCommand, configDir string, cred *syscall.Credential, diagnostics io.Writer, start StartRouter) (*preparedRouted, error) {
 	if start == nil || len(plan.routing) == 0 {
 		return nil, errors.New("missing Continuity routing policy")
 	}
@@ -43,9 +51,12 @@ func prepareRoutedPacket(ctx context.Context, plan PacketPlan, binary, configDir
 		return nil, err
 	}
 	// Startup takes ownership of coreFD even when launch fails.
-	core, err := startPacketContext(ctx, plan, coreFD, binary, configDir, cred, diagnostics)
+	core, err := startPacketCommand(ctx, plan, coreFD, target, configDir, cred, diagnostics)
 	if err != nil {
 		routerFD.Close()
+		if plan.Node.Packet.Flow {
+			return nil, fmt.Errorf("Continuity Flow could not start: %w", err)
+		}
 		return nil, fmt.Errorf("Continuity shared routing needs continuity-core 0.2.0 or later and a reachable gateway: %w", err)
 	}
 	return &preparedRouted{core: core, control: routerFD, router: start}, nil

@@ -110,7 +110,7 @@ is pending), 5 reverted (probe failed).`,
 		c.GroupID = "policy"
 		root.AddCommand(c)
 	}
-	for _, c := range []*cobra.Command{a.serviceCmd(), a.doctorCmd(), a.skillCmd(), a.versionCmd()} {
+	for _, c := range []*cobra.Command{a.serviceCmd(), a.continuityCmd(), a.doctorCmd(), a.skillCmd(), a.versionCmd()} {
 		c.GroupID = "system"
 		root.AddCommand(c)
 	}
@@ -128,8 +128,9 @@ func (a *app) warnStaleDaemon(cmd *cobra.Command) {
 	for top.HasParent() && top.Parent().HasParent() {
 		top = top.Parent()
 	}
-	// service runs or replaces the daemon; doctor reports this itself.
-	if top.Name() == "service" || top.Name() == "doctor" {
+	// service runs or replaces the daemon; doctor reports this itself;
+	// continuity emits its own fixed app protocol on stdout.
+	if top.Name() == "service" || top.Name() == "doctor" || top.Name() == "continuity" {
 		return
 	}
 	// History is a closed, shareable set of codes. Do not add free-form version text.

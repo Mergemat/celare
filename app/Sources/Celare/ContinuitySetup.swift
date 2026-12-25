@@ -16,21 +16,20 @@ struct ContinuitySetup: Sendable {
         self.resources = resources?.absoluteURL
     }
 
-    // Pairing is part of the app. Never search PATH or a Homebrew prefix
-    // for a different version of the installer.
+    // Pairing is built into the bundled celare CLI alongside the Linux
+    // gateway bundle. Never search PATH or a Homebrew prefix.
     private func bundledHelper() throws -> URL {
         guard let resources, cli.binary.absoluteURL == resources.appendingPathComponent("celare") else {
             throw CLI.Failure(code: "cli_missing", message: "Open the installed Celare app to pair your VPS.", hint: nil)
         }
-        let helper = resources.appendingPathComponent("continuity")
-        for file in [cli.binary, helper] {
-            guard file.isFileURL, FileManager.default.isExecutableFile(atPath: file.path),
-                  (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else {
-                throw CLI.Failure(code: "helper_missing", message: "Celare’s pairing helper is missing.",
-                                  hint: "Reinstall Celare and try again.")
-            }
+        let gateways = resources.appendingPathComponent("continuity-gateways.tar.gz")
+        guard cli.binary.isFileURL, FileManager.default.isExecutableFile(atPath: cli.binary.path),
+              (try? cli.binary.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
+              (try? gateways.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else {
+            throw CLI.Failure(code: "helper_missing", message: "Celare’s Continuity gateway bundle is missing.",
+                              hint: "Reinstall Celare and try again.")
         }
-        return helper
+        return cli.binary
     }
 
     static func validate(target: String, name: String, port: Int, alternate: String = "") throws {
@@ -82,8 +81,8 @@ struct ContinuitySetup: Sendable {
         guard getuid() != 0, geteuid() != 0 else {
             throw CLI.Failure(code: "root", message: "Run Celare as your regular Mac user.", hint: nil)
         }
-        if update { return ["setup", target, "--name", name, "--upgrade-gateway"] }
-        var args = ["setup", target, "--name", name, "--port", String(port)]
+        if update { return ["continuity", "setup", target, "--name", name, "--upgrade-gateway"] }
+        var args = ["continuity", "setup", target, "--name", name, "--port", String(port)]
         if !alternate.isEmpty { args += ["--alternate", alternate] }
         if allPorts { args.append("--all-ports") }
         if fullTunnel { args.append("--full-tunnel") }
@@ -195,7 +194,7 @@ struct ContinuitySetup: Sendable {
             ready = line == "[ready]"
             if update, let match = line.wholeMatch(of: /\[version:(dev|[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}):([0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6})\]/) {
                 version = match.1 == match.2 ? "Flow \(match.2) is up to date" : "Flow \(match.1) → \(match.2)"
-                return "Checking the Mac helper…"
+                return "Preparing the gateway…"
             }
             if let match = line.wholeMatch(of: /\[error:([a-z][a-z0-9_]{0,31})\]/) {
                 error = String(match.1)

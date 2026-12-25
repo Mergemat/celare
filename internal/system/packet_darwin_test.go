@@ -465,8 +465,16 @@ func TestFlowCoreSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 	plan := PacketPlan{Node: n, Interface: "en0", DNS: "1.1.1.1"}
-	if plan.coreBinary() != flowCorePath || flowCorePath == corePath {
-		t.Fatal("wrong Flow executable")
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resolved, err := filepath.EvalSymlinks(self); err == nil {
+		self = resolved
+	}
+	cmd, err := plan.coreCommand()
+	if err != nil || cmd.binary != self || len(cmd.args) != 3 || cmd.args[0] != "service" || cmd.args[1] != "flow" || cmd.args[2] != "--managed-flows" {
+		t.Fatalf("wrong Flow command: %+v, err=%v", cmd, err)
 	}
 	cfg := plan.coreConfig(t.TempDir())
 	if cfg["udp"] != true || cfg["remote"] != "127.0.0.1:8444" || cfg["extended_ports"] != true {
@@ -478,8 +486,9 @@ func TestFlowCoreSelection(t *testing.T) {
 		}
 	}
 	plan.Node.Packet.Flow = false
-	if plan.coreBinary() != corePath {
-		t.Fatal("changed existing profile executable")
+	cmd, err = plan.coreCommand()
+	if err != nil || cmd.binary != corePath || len(cmd.args) != 1 || cmd.args[0] != "--managed" {
+		t.Fatalf("changed existing profile command: %+v, err=%v", cmd, err)
 	}
 }
 
@@ -497,7 +506,7 @@ func TestFlowAlwaysUsesSocketBridge(t *testing.T) {
 		if err != nil || len(p.routing) == 0 {
 			t.Fatalf("missing routing child, full=%t: %v", full, err)
 		}
-		if _, err := openFlowProbe(t.Context(), PacketPlan{Node: n, DNS: "127.0.0.1"}, t.TempDir(), "", nil); err == nil || err.Error() != "invalid probe resolver" {
+		if _, err := openFlowProbe(t.Context(), PacketPlan{Node: n, DNS: "127.0.0.1"}, t.TempDir(), coreCommand{}, nil); err == nil || err.Error() != "invalid probe resolver" {
 			t.Fatal("invalid resolver passed", err)
 		}
 	}

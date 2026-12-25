@@ -30,15 +30,39 @@ import (
 )
 
 const corePath = "/Library/PrivilegedHelperTools/continuity-core"
-const flowCorePath = "/Library/PrivilegedHelperTools/continuity-flow-core"
+
+type coreCommand struct {
+	binary string
+	args   []string
+}
 
 // Select the same fixed executable for preflight, probes and live traffic.
-// A profile cannot supply a path or fall back to another transport.
-func (p PacketPlan) coreBinary() string {
+// Flow runs inside the celare binary itself (`celare service flow --managed-flows`),
+// matching `celare service xray`. Legacy packet profiles keep corePath.
+func (p PacketPlan) coreCommand() (coreCommand, error) {
 	if p.Node.Packet.Flow {
-		return flowCorePath
+		self, err := os.Executable()
+		if err != nil {
+			return coreCommand{}, err
+		}
+		if resolved, err := filepath.EvalSymlinks(self); err == nil {
+			self = resolved
+		}
+		return coreCommand{binary: self, args: []string{"service", "flow", "--managed-flows"}}, nil
 	}
-	return corePath
+	mode := "--managed"
+	if len(p.routing) != 0 {
+		mode = "--managed-flows"
+	}
+	return coreCommand{binary: corePath, args: []string{mode}}, nil
+}
+
+func (p PacketPlan) scriptCommand(binary string) coreCommand {
+	mode := "--managed"
+	if p.Node.Packet.Flow || len(p.routing) != 0 {
+		mode = "--managed-flows"
+	}
+	return coreCommand{binary: binary, args: []string{mode}}
 }
 
 type PacketEngine interface {
@@ -164,19 +188,22 @@ func PacketLauncher(configDir string, owner int, stats *packetstats.History, rou
 		if err := plan.guardPair(configDir, owner); err != nil {
 			return nil, err
 		}
-		binary := plan.coreBinary()
-		cred, err := packetCredential(owner, binary)
+		target, err := plan.coreCommand()
+		if err != nil {
+			return nil, err
+		}
+		cred, err := packetCredential(owner, target.binary)
 		if err != nil {
 			return nil, err
 		}
 		if len(plan.routing) != 0 {
-			return startRoutedPacket(plan, binary, configDir, cred, stats.Writer(), router)
+			return startRoutedPacketCommand(plan, target, configDir, cred, stats.Writer(), router)
 		}
 		dev, err := openPacketDevice(plan.Tun)
 		if err != nil {
 			return nil, err
 		}
-		return startPacket(plan, dev, binary, configDir, cred, stats.Writer())
+		return startPacketCommand(context.Background(), plan, dev, target, configDir, cred, stats.Writer())
 	}
 }
 
@@ -319,11 +346,11 @@ func (p PacketPlan) coreConfig(configDir string) map[string]any {
 // startPacket takes ownership of dev including on errors. Production callers
 // supply the fixed installation path and a non-root credential.
 func startPacket(p PacketPlan, dev *os.File, binary, configDir string, cred *syscall.Credential, diagnostics io.Writer) (PacketEngine, error) {
-	return startPacketContext(context.Background(), p, dev, binary, configDir, cred, diagnostics)
+	return startPacketCommand(context.Background(), p, dev, p.scriptCommand(binary), configDir, cred, diagnostics)
 }
 
 // The request owns startup only. A committed session outlives its caller.
-func startPacketContext(ctx context.Context, p PacketPlan, dev *os.File, binary, configDir string, cred *syscall.Credential, diagnostics io.Writer) (PacketEngine, error) {
+func startPacketCommand(ctx context.Context, p PacketPlan, dev *os.File, target coreCommand, configDir string, cred *syscall.Credential, diagnostics io.Writer) (PacketEngine, error) {
 	defer dev.Close()
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -332,11 +359,7 @@ func startPacketContext(ctx context.Context, p PacketPlan, dev *os.File, binary,
 		return nil, err
 	}
 	cfg := p.coreConfig(configDir)
-	mode := "--managed"
-	if p.Node.Packet.Flow || len(p.routing) != 0 {
-		mode = "--managed-flows"
-	}
-	cmd := exec.Command(binary, mode)
+	cmd := exec.Command(target.binary, target.args...)
 	cmd.Dir = "/"
 	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: cred}
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "CONTINUITY_MANAGED_REBIND=1"}

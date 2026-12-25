@@ -24,6 +24,7 @@ import (
 	"github.com/Mergemat/celare/internal/packetstats"
 	"github.com/Mergemat/celare/internal/probe"
 	"github.com/Mergemat/celare/internal/system"
+	"github.com/Mergemat/continuity/flowcore"
 	"github.com/spf13/cobra"
 	"golang.org/x/sys/unix"
 )
@@ -49,7 +50,7 @@ and changing routes and DNS need it. It listens on /var/run/celare.sock,
 which only the user who installed it can open, so celare itself never
 needs your password again after 'celare service install'.`,
 	}
-	cmd.AddCommand(a.serviceInstallCmd(), a.serviceUninstallCmd(), a.serviceStatusCmd(), a.serviceRunCmd(), a.serviceXrayCmd())
+	cmd.AddCommand(a.serviceInstallCmd(), a.serviceUninstallCmd(), a.serviceStatusCmd(), a.serviceRunCmd(), a.serviceXrayCmd(), a.serviceFlowCmd())
 	return cmd
 }
 
@@ -437,6 +438,30 @@ func (a *app) serviceXrayCmd() *cobra.Command {
 	return command
 }
 
+// serviceFlowCmd is the unprivileged child process the daemon or probe runs
+// Continuity Flow in, inheriting the private flowbridge socket on fd 3.
+func (a *app) serviceFlowCmd() *cobra.Command {
+	var managedFlows bool
+	command := &cobra.Command{
+		Use:    "flow",
+		Short:  "Run one tunnel's Continuity Flow transport (the daemon starts this)",
+		Hidden: true,
+		Args:   exactArgs(0, "no arguments"),
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if !managedFlows {
+				return exitCode(exitError)
+			}
+			if err := flowcore.RunManagedFlows(cmd.Context(), os.Stdin, os.Stdout, 3); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				return exitCode(exitError)
+			}
+			return exitCode(exitOK)
+		},
+	}
+	command.Flags().BoolVar(&managedFlows, "managed-flows", false, "Serve routed flows over the inherited control socket")
+	return command
+}
+
 type wallClock struct{}
 
 func (wallClock) Now() time.Time { return time.Now() }
@@ -466,6 +491,9 @@ func (systemProbe) Probe(ctx context.Context, url string) error {
 func diagnose(t *system.Tunnel) func(context.Context, *daemon.Spec) string {
 	return func(ctx context.Context, spec *daemon.Spec) string {
 		if spec.Node.Protocol == node.Continuity {
+			if spec.Node.Packet.Flow {
+				return "check the Continuity identity, gateway permissions and DNS. Run `celare status` for recent flow counts"
+			}
 			return "check the continuity-core installation, identity, gateway permissions and DNS. Run `celare status` for recent flow counts"
 		}
 		n, up, err := t.ResolveUpstream(spec.Node, "")

@@ -11,11 +11,17 @@
 # GitHub integration.
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null | sed 's/^v//')
-LDFLAGS := -s -w -X github.com/Mergemat/celare/internal/cli.Version=$(VERSION)
 DIST    := dist
-FLOW_VERSION := 0.3.2
-FLOW_SHA256 := ceaefcd6de2d618586e68f5e490082e65c5cb8b7ed7863e774a5d6b26343355e
-FLOW_ARCHIVE := $(DIST)/continuity-$(FLOW_VERSION)-macos-universal.tar.gz
+CONTINUITY_DIR := $(shell go list -m -f '{{.Dir}}' github.com/Mergemat/continuity)
+FLOW_VERSION ?= $(shell v=$$(go list -m -f '{{.Version}}' github.com/Mergemat/continuity | sed 's/^v//'); if [ -z "$$v" ] || [ "$$v" = "0.0.0" ]; then v=$$(git -C "$(CONTINUITY_DIR)" describe --tags --abbrev=0 2>/dev/null | sed 's/^v//'); fi; echo "$${v:-dev}")
+FLOW_COMMIT := $(shell git -C "$(CONTINUITY_DIR)" rev-parse --short HEAD 2>/dev/null || echo release)
+FLOW_PKG := github.com/Mergemat/continuity/internal/buildinfo
+GATEWAYS := $(DIST)/continuity-gateways.tar.gz
+LDFLAGS = -s -w \
+	-X github.com/Mergemat/celare/internal/cli.Version=$(VERSION) \
+	-X $(FLOW_PKG).Version=$(FLOW_VERSION) \
+	-X $(FLOW_PKG).Commit=$(FLOW_COMMIT) \
+	-X $(FLOW_PKG).GatewaysSHA256=$(shell shasum -a 256 "$(GATEWAYS)" | cut -d' ' -f1)
 APP     := $(DIST)/Celare.app
 # Keep SwiftPM and the packaged SDK metadata in sync when selecting an SDK.
 export MACOSX_DEPLOYMENT_TARGET := 14.0
@@ -23,7 +29,7 @@ SWIFT_SDK ?= $(SDKROOT)
 SDK_FLAGS = $(if $(SWIFT_SDK),--sdk "$(SWIFT_SDK)")
 SDK_VERSION = $(shell xcrun --sdk "$(or $(SWIFT_SDK),macosx)" --show-sdk-version)
 
-.PHONY: test test-constrained cli app release run icon clean
+.PHONY: test test-constrained gateways cli app release run icon clean
 
 # The standalone Apple toolchain can keep TestingMacros in a nested plugin directory.
 TEST_PLUGIN_DIR = $(dir $(shell xcrun --find swiftc))../lib/swift/host/plugins/testing
@@ -37,9 +43,21 @@ test:
 test-constrained:
 	cd app && LIBDISPATCH_COOPERATIVE_POOL_STRICT=1 swift test $(SDK_FLAGS) $(TEST_PLUGIN_FLAGS) --skip-build
 
+# Build the Linux VPS gateway binaries directly from the Continuity Go module
+# so the embedded Flow client and uploaded gateway always match.
+gateways:
+	@mkdir -p $(DIST)
+	@tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
+	flags="-s -w -X $(FLOW_PKG).Version=$(FLOW_VERSION) -X $(FLOW_PKG).Commit=$(FLOW_COMMIT)"; \
+	for arch in amd64 arm64; do \
+		(cd "$(CONTINUITY_DIR)" && CGO_ENABLED=0 GOOS=linux GOARCH=$$arch go build -buildvcs=false -trimpath -ldflags "$$flags" -o "$$tmp/continuity-$$arch" ./cmd/continuity); \
+	done; \
+	COPYFILE_DISABLE=1 tar -czf "$(GATEWAYS).tmp" -C "$$tmp" continuity-amd64 continuity-arm64; \
+	mv "$(GATEWAYS).tmp" "$(GATEWAYS)"
+
 # Include the deployment target in Go's build cache key as well.
 cli: export CGO_LDFLAGS := $(CGO_LDFLAGS) -mmacosx-version-min=$(MACOSX_DEPLOYMENT_TARGET)
-cli:
+cli: gateways
 	@mkdir -p $(DIST)
 	CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 go build -ldflags '$(LDFLAGS)' -o $(DIST)/celare-arm64 ./cmd/celare
 	CGO_ENABLED=1 GOOS=darwin GOARCH=amd64 go build -ldflags '$(LDFLAGS)' -o $(DIST)/celare-amd64 ./cmd/celare
@@ -50,15 +68,7 @@ cli:
 	lipo "$(DIST)/celare" -verify_arch x86_64
 	codesign --verify --strict --all-architectures "$(DIST)/celare"
 
-# Bundle the same verified release on both architectures. Pairing needs
-# neither Homebrew nor access to a download server from the VPS.
-$(FLOW_ARCHIVE):
-	@mkdir -p $(DIST)
-	curl -fLsS --retry 3 -o "$@.tmp" "https://github.com/Mergemat/continuity/releases/download/v$(FLOW_VERSION)/$(notdir $@)"
-	mv "$@.tmp" "$@"
-
-app: cli $(FLOW_ARCHIVE)
-	@echo "$(FLOW_SHA256)  $(FLOW_ARCHIVE)" | shasum -a 256 -c -
+app: cli
 	cd app && swift build $(SDK_FLAGS) -c release --arch arm64 --arch x86_64
 	rm -rf $(APP)
 	mkdir -p $(APP)/Contents/MacOS $(APP)/Contents/Resources
@@ -69,9 +79,9 @@ app: cli $(FLOW_ARCHIVE)
 	vtool -set-build-version macos $(MACOSX_DEPLOYMENT_TARGET) $(SDK_VERSION) -replace \
 		-output $(APP)/Contents/MacOS/Celare $(APP)/Contents/MacOS/Celare
 	cp $(DIST)/celare $(APP)/Contents/Resources/celare
-	tar -xzf "$(FLOW_ARCHIVE)" -C "$(APP)/Contents/Resources" continuity continuity-flow-core continuity-gateways.tar.gz LICENSE THIRD_PARTY_NOTICES
-	"$(APP)/Contents/Resources/continuity" setup --help >/dev/null
-	codesign --verify --strict --all-architectures "$(APP)/Contents/Resources/continuity-flow-core"
+	cp $(GATEWAYS) $(APP)/Contents/Resources/continuity-gateways.tar.gz
+	cp "$(CONTINUITY_DIR)/LICENSE" "$(CONTINUITY_DIR)/THIRD_PARTY_NOTICES" $(APP)/Contents/Resources/
+	"$(APP)/Contents/Resources/celare" continuity setup --help >/dev/null
 	cp app/AppIcon.icns $(APP)/Contents/Resources/AppIcon.icns
 	cp site/logo.svg site/agent.svg $(APP)/Contents/Resources/
 	sed 's/VERSION/$(VERSION)/g' app/Info.plist > $(APP)/Contents/Info.plist

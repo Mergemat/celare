@@ -21,12 +21,15 @@ func (t *Tunnel) PrepareSwitch(configDir string, owner int, stats *packetstats.H
 			if err := plan.guardPair(configDir, owner); err != nil {
 				return nil, err
 			}
-			binary := plan.coreBinary()
-			cred, err := packetCredential(owner, binary)
+			target, err := plan.coreCommand()
 			if err != nil {
 				return nil, err
 			}
-			p, err := prepareRoutedPacket(ctx, plan, binary, configDir, cred, stats.Writer(), router)
+			cred, err := packetCredential(owner, target.binary)
+			if err != nil {
+				return nil, err
+			}
+			p, err := prepareRoutedPacketCommand(ctx, plan, target, configDir, cred, stats.Writer(), router)
 			if err != nil {
 				return nil, err
 			}

@@ -65,7 +65,11 @@ func OpenPacketProbeContext(ctx context.Context, spec daemon.Spec, iface, dir st
 	if err := checkContinuityIdentity(dir, plan.Node, uint32(os.Geteuid()), time.Now()); err != nil {
 		return nil, err
 	}
-	return openPacketProbeContext(ctx, plan, dir, plan.coreBinary(), nil)
+	target, err := plan.coreCommand()
+	if err != nil {
+		return nil, err
+	}
+	return openPacketProbeCommand(ctx, plan, dir, target, nil)
 }
 
 func openPacketProbe(plan PacketPlan, dir, binary string, diagnostics io.Writer) (*PacketProbe, error) {
@@ -73,8 +77,12 @@ func openPacketProbe(plan PacketPlan, dir, binary string, diagnostics io.Writer)
 }
 
 func openPacketProbeContext(startup context.Context, plan PacketPlan, dir, binary string, diagnostics io.Writer) (*PacketProbe, error) {
+	return openPacketProbeCommand(startup, plan, dir, plan.scriptCommand(binary), diagnostics)
+}
+
+func openPacketProbeCommand(startup context.Context, plan PacketPlan, dir string, target coreCommand, diagnostics io.Writer) (*PacketProbe, error) {
 	if plan.Node.Packet.Flow {
-		return openFlowProbe(startup, plan, dir, binary, diagnostics)
+		return openFlowProbe(startup, plan, dir, target, diagnostics)
 	}
 	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_DGRAM, 0)
 	if err != nil {
@@ -90,7 +98,7 @@ func openPacketProbeContext(startup context.Context, plan PacketPlan, dir, binar
 	}
 	child := os.NewFile(uintptr(fds[0]), "packet-child")
 	wire := os.NewFile(uintptr(fds[1]), "packet-host")
-	core, err := startPacketContext(startup, plan, child, binary, dir, nil, diagnostics)
+	core, err := startPacketCommand(startup, plan, child, target, dir, nil, diagnostics)
 	if err != nil {
 		wire.Close()
 		return nil, err

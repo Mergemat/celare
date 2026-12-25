@@ -11,6 +11,7 @@ import (
 	"github.com/Mergemat/celare/internal/library"
 	"github.com/Mergemat/celare/internal/probe"
 	"github.com/Mergemat/celare/internal/system"
+	"github.com/Mergemat/continuity/flowsetup"
 	"github.com/spf13/cobra"
 )
 
@@ -105,5 +106,29 @@ Use --check to verify without saving.`,
 		},
 	}
 	cmd.Flags().BoolVar(&check, "check", false, "verify without saving")
+	return cmd
+}
+
+func (a *app) continuityCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "continuity",
+		Short: "Pair and update Continuity Flow gateways over SSH",
+	}
+	setupCmd := &cobra.Command{
+		Use:                "setup [flags] HOST",
+		Short:              "Pair a Flow gateway with Celare or upgrade an existing gateway over SSH",
+		DisableFlagParsing: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := flowsetup.Run(cmd.Context(), args); err != nil {
+				fmt.Fprintln(a.env.Stderr, err)
+				if errors.Is(err, flowsetup.ErrPortTaken) {
+					return exitCode(23)
+				}
+				return exitCode(exitError)
+			}
+			return exitCode(exitOK)
+		},
+	}
+	cmd.AddCommand(setupCmd)
 	return cmd
 }

@@ -4,6 +4,7 @@ go 1.27.5
 
 require (
 	github.com/BurntSushi/toml v1.6.0
+	github.com/Mergemat/continuity v0.3.3
 	github.com/google/go-cmp v0.7.0
 	github.com/spf13/cobra v1.10.2
 	github.com/xtls/xray-core v1.260327.1-0.20261211233457-ea4ba94dc7e6

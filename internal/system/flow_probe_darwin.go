@@ -24,7 +24,7 @@ type flowProbe struct {
 	ctx      context.Context
 }
 
-func openFlowProbe(startup context.Context, plan PacketPlan, dir, binary string, diagnostics io.Writer) (*PacketProbe, error) {
+func openFlowProbe(startup context.Context, plan PacketPlan, dir string, target coreCommand, diagnostics io.Writer) (*PacketProbe, error) {
 	ip, err := netip.ParseAddr(plan.DNS)
 	if err != nil || !validPacketResolverIP(ip) {
 		return nil, errors.New("invalid probe resolver")
@@ -38,7 +38,7 @@ func openFlowProbe(startup context.Context, plan PacketPlan, dir, binary string,
 		child.Close()
 		return nil, err
 	}
-	core, err := startPacketContext(startup, plan, child, binary, dir, nil, diagnostics)
+	core, err := startPacketCommand(startup, plan, child, target, dir, nil, diagnostics)
 	if err != nil {
 		bridge.Close()
 		return nil, err
