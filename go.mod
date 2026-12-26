@@ -4,7 +4,7 @@ go 1.27.5
 
 require (
 	github.com/BurntSushi/toml v1.6.0
-	github.com/Mergemat/continuity v0.4.1
+	github.com/Mergemat/continuity v0.4.2
 	github.com/google/go-cmp v0.7.0
 	github.com/refraction-networking/utls v1.8.3-0.20261108164504-a13c59ffe98b
 	github.com/spf13/cobra v1.10.2
@@ -64,5 +64,3 @@ require (
 	layeh.com/gopher-luar v1.0.11 // indirect
 	lukechampine.com/blake3 v1.5.3 // indirect
 )
-
-replace github.com/Mergemat/continuity => ../continuity
