@@ -26,6 +26,7 @@ import (
 	"github.com/Mergemat/celare/internal/node"
 	"github.com/Mergemat/celare/internal/packetstats"
 	"github.com/Mergemat/celare/internal/xrayconf"
+	"github.com/Mergemat/continuity/flowsetup"
 	"golang.org/x/sys/unix"
 )
 
@@ -170,15 +171,7 @@ func FlowDNS(cfg config.Config) (string, error) {
 }
 
 func packetDNS(server string) (string, error) {
-	u, err := url.Parse(server)
-	if err != nil || u.Scheme != "https" || u.User != nil || u.Host == "" || u.Path != "/dns-query" || u.RawPath != "" || u.ForceQuery || u.RawQuery != "" || strings.Contains(server, "#") || strings.HasSuffix(u.Host, ":") || u.Port() != "" && u.Port() != "443" {
-		return "", errors.New("continuity requires https://IP/dns-query")
-	}
-	ip, err := netip.ParseAddr(u.Hostname())
-	if err != nil || ip.Is6() != strings.HasPrefix(u.Host, "[") || !validPacketResolverIP(ip) {
-		return "", errors.New("continuity requires a public resolver IP")
-	}
-	return ip.String(), nil
+	return flowsetup.ResolverIP(server)
 }
 
 // A fixed executable runs as the service's owning user, with no inherited

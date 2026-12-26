@@ -5,6 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/Mergemat/celare/internal/config"
@@ -112,23 +115,55 @@ Use --check to verify without saving.`,
 func (a *app) continuityCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "continuity",
-		Short: "Pair and update Continuity Flow gateways over SSH",
+		Short: "Pair, edit and update Continuity Flow gateways",
 	}
-	setupCmd := &cobra.Command{
-		Use:                "setup [flags] HOST",
-		Short:              "Pair a Flow gateway with Celare or upgrade an existing gateway over SSH",
-		DisableFlagParsing: true,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := flowsetup.Run(cmd.Context(), args); err != nil {
-				fmt.Fprintln(a.env.Stderr, err)
-				if errors.Is(err, flowsetup.ErrPortTaken) {
-					return exitCode(23)
+	for _, op := range []struct{ name, description string }{
+		{"setup", "Pair a Flow gateway or update its installed version over SSH"},
+		{"edit", "Verify and save settings for an existing Flow profile"},
+	} {
+		cmd.AddCommand(&cobra.Command{
+			Use:                op.name + " [flags] HOST",
+			Short:              op.description,
+			DisableFlagParsing: true,
+			RunE: func(cmd *cobra.Command, args []string) error {
+				var err error
+				if op.name == "edit" {
+					// Closing the Mac form stops the helper with SIGTERM. Give
+					// the edit transaction a chance to restore staged files.
+					ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+					defer stop()
+					err = flowsetup.Edit(ctx, args, flowsetup.Editor{Dir: a.env.ConfigDir, VerifySave: a.verifyFlowEdit})
+				} else {
+					err = flowsetup.Run(cmd.Context(), args)
 				}
-				return exitCode(exitError)
-			}
-			return exitCode(exitOK)
-		},
+				if err != nil {
+					fmt.Fprintln(a.env.Stderr, err)
+					if errors.Is(err, flowsetup.ErrPortTaken) {
+						return exitCode(23)
+					}
+					return exitCode(exitError)
+				}
+				return exitCode(exitOK)
+			},
+		})
 	}
-	cmd.AddCommand(setupCmd)
 	return cmd
+}
+
+func (a *app) verifyFlowEdit(ctx context.Context, name, link string, full bool, recheck func() error) (func() error, error) {
+	cfg, err := a.loadConfig()
+	if err != nil {
+		return nil, err
+	}
+	next := config.NodeEntry{Name: name, Link: link, FullTunnel: full}
+	if err := a.verifyTransport(ctx, cfg, next); err != nil {
+		return nil, fmt.Errorf("Flow settings failed the HTTPS test: %w", err)
+	}
+	if err := recheck(); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return config.SaveFlow(a.configPath(), cfg, next)
 }

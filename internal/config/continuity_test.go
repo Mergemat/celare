@@ -80,3 +80,62 @@ func TestFlowCannotChangeTransport(t *testing.T) {
 		}
 	}
 }
+
+func TestFlowEditPreservesCommentsAndGuardsRollback(t *testing.T) {
+	const initial = `default = "block"
+[[node]]
+name = "Home"
+link = "continuity://alice@192.0.2.1:8444?flow=1&udp=1" # keep
+
+[[node]]
+name = "Other"
+link = "continuity://bob@192.0.2.2:9443?flow=1"
+`
+	path := filepath.Join(t.TempDir(), "config.toml")
+	write := func(s string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(s), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func() string {
+		t.Helper()
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	write(initial)
+	cfg, err := Parse([]byte(initial))
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := NodeEntry{Name: "Home", Link: "continuity://alice@192.0.2.1:8444?flow=1&udp=1&cover=example.org&cover_port=8443", FullTunnel: true}
+	undo, err := SaveFlow(path, cfg, next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(read(), "# keep\nfull_tunnel = true") || !strings.Contains(read(), "bob@") {
+		t.Fatal(read())
+	}
+	if err := undo(); err != nil || read() != initial {
+		t.Fatal("failed to restore", err)
+	}
+	undo, err = SaveFlow(path, cfg, next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(read() + "# later edits\n")
+	if undo() == nil || !strings.Contains(read(), "later edits") {
+		t.Fatal("lost concurrent edit")
+	}
+	if _, err := SaveFlow(path, cfg, next); err == nil {
+		t.Fatal("stale snapshot accepted")
+	}
+	write(initial)
+	next.Link = strings.Replace(next.Link, "alice@", "bob@", 1)
+	if _, err := SaveFlow(path, cfg, next); err == nil || read() != initial {
+		t.Fatal("changed the paired device")
+	}
+}

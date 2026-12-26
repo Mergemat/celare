@@ -64,3 +64,5 @@ require (
 	layeh.com/gopher-luar v1.0.11 // indirect
 	lukechampine.com/blake3 v1.5.3 // indirect
 )
+
+replace github.com/Mergemat/continuity => ../continuity

@@ -110,6 +110,7 @@ struct NodeView: Decodable, Sendable, Identifiable, Hashable {
     /// Earlier of the device and gateway certificate deadlines.
     var continuityExpiresAt: Date?
     var continuityAlternate: String?
+    var flowSettings: FlowSettings?
 
     var id: String { name }
 
@@ -119,7 +120,7 @@ struct NodeView: Decodable, Sendable, Identifiable, Hashable {
 
     var usesSession: Bool { supportsSessionChoice && transport == "session" }
 
-    static let fullTunnelHelp = "Full tunnel skips all global rules, including blocks and direct routes. DNS goes through the tunnel to 1.1.1.1."
+    static let fullTunnelHelp = "Full tunnel skips all global rules, including blocks and direct routes. DNS goes through the tunnel."
 }
 
 struct TestResult: Decodable, Sendable, Hashable {

@@ -5,6 +5,9 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
+	"strconv"
+
+	"github.com/Mergemat/continuity/flowsetup"
 )
 
 const Continuity = "continuity"
@@ -12,16 +15,20 @@ const Continuity = "continuity"
 // A manual link names an existing device identity. It cannot supply a
 // filesystem path, a private key or a command for the service to run.
 type PacketOptions struct {
-	Flow       bool   `json:"flow,omitempty"`
-	Session    bool   `json:"session,omitempty"`
-	Extended   bool   `json:"extended,omitempty"`
-	Alternate  string `json:"alternate,omitempty"`
-	CoverSNI   string `json:"coverSNI,omitempty"`
-	UDP        bool   `json:"udp,omitempty"`
-	UDPRepair  bool   `json:"udpRepair,omitempty"`
-	UDPStream  bool   `json:"udpStream,omitempty"`
-	UDPRetry   bool   `json:"udpRetry,omitempty"`
-	QueueStart bool   `json:"queueStart,omitempty"`
+	Flow        bool   `json:"flow,omitempty"`
+	Session     bool   `json:"session,omitempty"`
+	Extended    bool   `json:"extended,omitempty"`
+	Alternate   string `json:"alternate,omitempty"`
+	CoverPort   int    `json:"coverPort,omitempty"`
+	ServicePort int    `json:"servicePort,omitempty"`
+	Prefer      string `json:"prefer,omitempty"`
+	DNS         string `json:"dns,omitempty"`
+	CoverSNI    string `json:"coverSNI,omitempty"`
+	UDP         bool   `json:"udp,omitempty"`
+	UDPRepair   bool   `json:"udpRepair,omitempty"`
+	UDPStream   bool   `json:"udpStream,omitempty"`
+	UDPRetry    bool   `json:"udpRetry,omitempty"`
+	QueueStart  bool   `json:"queueStart,omitempty"`
 }
 
 var (
@@ -42,7 +49,12 @@ func continuityLink(u *url.URL, port int) (Node, error) {
 			return Node{}, errors.New("invalid continuity option")
 		}
 		switch key {
-		case "alt", "cover":
+		case "alt", "cover", "dns", "prefer":
+		case "cover_port", "service_port":
+			port, err := strconv.ParseUint(values[0], 10, 16)
+			if err != nil || port == 0 || strconv.Itoa(int(port)) != values[0] {
+				return Node{}, errors.New("invalid Flow port")
+			}
 		case "udp", "repair", "stream", "retry", "queue", "ports", "session", "flow":
 			if values[0] != "1" {
 				return Node{}, errors.New("continuity switches require 1")
@@ -51,9 +63,12 @@ func continuityLink(u *url.URL, port int) (Node, error) {
 			return Node{}, errors.New("unknown continuity option")
 		}
 	}
+	coverPort, _ := strconv.Atoi(q.Get("cover_port"))
+	servicePort, _ := strconv.Atoi(q.Get("service_port"))
 	n := Node{Name: u.Fragment, Address: u.Hostname(), Port: port, Protocol: Continuity, Username: u.User.Username(),
 		Packet: PacketOptions{
 			Flow:      q.Get("flow") == "1",
+			CoverPort: coverPort, ServicePort: servicePort, Prefer: q.Get("prefer"), DNS: q.Get("dns"),
 			Session:   q.Get("session") == "1",
 			Alternate: q.Get("alt"), CoverSNI: q.Get("cover"), UDP: q.Get("udp") == "1",
 			UDPRepair: q.Get("repair") == "1", UDPStream: q.Get("stream") == "1",
@@ -93,6 +108,21 @@ func (n Node) ValidateContinuity() error {
 	}
 	if n.Packet.UDPRepair && n.Packet.UDPStream {
 		return errors.New("continuity repair and stream cannot be combined")
+	}
+	p := n.Packet
+	if !p.Flow && (p.Prefer != "" || p.DNS != "" || p.ServicePort != 0 || p.CoverPort != 0) {
+		return errors.New("these settings require a Flow profile")
+	}
+	if p.ServicePort != 0 && (p.ServicePort < 1024 || p.ServicePort > 65535) || p.CoverPort != 0 && (p.CoverPort < 1 || p.CoverPort > 65535 || p.CoverSNI == "") {
+		return errors.New("invalid Flow service or cover port")
+	}
+	if p.Prefer != "" && (p.Alternate == "" || p.Prefer != "ipv4" && p.Prefer != "ipv6") {
+		return errors.New("Flow IP preference requires both addresses and ipv4 or ipv6")
+	}
+	if p.DNS != "" {
+		if _, err := flowsetup.ResolverIP(p.DNS); err != nil {
+			return err
+		}
 	}
 	if n.Packet.CoverSNI != "" {
 		if !n.Packet.Flow || len(n.Packet.CoverSNI) > 253 || !coverHost.MatchString(n.Packet.CoverSNI) {

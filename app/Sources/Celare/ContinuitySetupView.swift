@@ -8,12 +8,12 @@ final class ContinuitySetupWindow: NSObject, NSWindowDelegate {
     private var window: NSWindow?
     private var pairing: ContinuityPairing?
 
-    func show(model: AppModel, updating: NodeView? = nil) {
-        if let pairing, !pairing.running, pairing.updating != updating {
+    func show(model: AppModel, updating: NodeView? = nil, editing: Bool = false) {
+        if let pairing, !pairing.running, pairing.updating != updating || pairing.editing != editing {
             window?.close()
         }
         if window == nil {
-            let pairing = ContinuityPairing(model: model, updating: updating)
+            let pairing = ContinuityPairing(model: model, updating: updating, editing: editing)
             let fitter = WindowFitter(keepVisible: true)
             let content = ContinuitySetupView(pairing: pairing) { [weak self] in
                 self?.window?.performClose(nil)
@@ -23,7 +23,7 @@ final class ContinuitySetupWindow: NSObject, NSWindowDelegate {
             let window = NSWindow(contentRect: NSRect(origin: .zero, size: host.fittingSize),
                                   styleMask: [.titled, .closable, .miniaturizable],
                                   backing: .buffered, defer: false)
-            window.title = updating == nil ? "Set up Continuity" : "Update Gateway"
+            window.title = editing ? "Edit Flow Settings" : updating == nil ? "Set up Continuity" : "Update Gateway"
             window.titlebarAppearsTransparent = true
             window.backgroundColor = NSColor(Palette.paper)
             window.isReleasedWhenClosed = false
@@ -59,6 +59,25 @@ struct ContinuityForm: Equatable {
     var alternate = ""
     var allPorts = false
     var fullTunnel = false
+    var flow = FlowInput()
+
+    var hasChanges: Bool {
+        guard let saved = flow.original, let previous = saved.flowSettings else { return true }
+        return flow.gateway != saved.address || gatewayPort != saved.port ||
+            secondIP != FlowInput.alternate(saved) || allPorts != previous.allPorts ||
+            fullTunnel != (saved.fullTunnel == true) || flow.resolver != previous.dns ||
+            flow.coverChanged || (dualStack && flow.prefer != previous.prefer)
+    }
+
+    func matchesSettings(_ node: NodeView) -> Bool {
+        guard let settings = node.flowSettings else { return flow.original == nil && !flow.coverChanged && flow.resolver.isEmpty && flow.prefer.isEmpty }
+        guard settings.allPorts == allPorts, settings.dns == flow.resolver,
+              settings.prefer == (dualStack ? flow.prefer : "") else { return false }
+        if flow.coverChanged {
+            return settings.cover == flow.domain && (flow.domain.isEmpty || settings.coverPort == Int(flow.coverPort))
+        }
+        return true
+    }
 
     var host: String { target.trimmingCharacters(in: .whitespacesAndNewlines) }
     var profile: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -66,11 +85,12 @@ struct ContinuityForm: Equatable {
     var dualStack: Bool { !secondIP.isEmpty }
 
     func matchesAddresses(_ node: NodeView) -> Bool {
+        let primaryHost = flow.original == nil ? host : flow.gateway
         guard dualStack else {
-            if let primary = GatewayAddress(target: host), primary != GatewayAddress(node.address) { return false }
+            if let primary = GatewayAddress(target: primaryHost), primary != GatewayAddress(node.address) { return false }
             return node.continuityAlternate == nil
         }
-        guard let first = GatewayAddress(target: host), first == GatewayAddress(node.address),
+        guard let first = GatewayAddress(target: primaryHost), first == GatewayAddress(node.address),
               let other = GatewayAddress(secondIP), first.isIPv6 != other.isIPv6,
               let endpoint = node.continuityAlternate else { return false }
         let suffix = ":\(gatewayPort)"
@@ -103,6 +123,7 @@ final class ContinuityPairing {
     let model: AppModel
     private let runner: ContinuitySetup
     let updating: NodeView?
+    let editing: Bool
     private(set) var version: String?
     var blocked: String? {
         guard updating != nil else { return nil }
@@ -119,6 +140,7 @@ final class ContinuityPairing {
     private(set) var task: Task<Void, Never>?
     var stage = Stage.editing
     private(set) var expiresAt: Date?
+    var contentHeight: CGFloat = 300
     var advanced = false
     var confirmStop = false
     var form = ContinuityForm() {
@@ -128,13 +150,20 @@ final class ContinuityPairing {
         }
     }
 
-    init(model: AppModel, runner: ContinuitySetup? = nil, updating: NodeView? = nil) {
+    init(model: AppModel, runner: ContinuitySetup? = nil, updating: NodeView? = nil, editing: Bool = false) {
         self.updating = updating
+        self.editing = editing
         self.model = model
         self.runner = runner ?? ContinuitySetup(cli: model.cli)
         if let updating {
             form = ContinuityForm(target: updating.address, name: updating.name, port: String(updating.port),
                                   fullTunnel: updating.fullTunnel == true)
+            if editing {
+                form.alternate = FlowInput.alternate(updating)
+                form.allPorts = updating.flowSettings?.allPorts == true
+                form.flow = FlowInput(editing: updating)
+                advanced = true
+            }
         }
     }
 
@@ -144,18 +173,18 @@ final class ContinuityPairing {
     }
 
     func fail(_ failure: CLI.Failure) {
-        if ["routing_required", "routing_mismatch", "invalid_port", "invalid_alternate", "profile_taken", "port_taken"].contains(failure.code) {
+        if ["routing_required", "routing_mismatch", "invalid_port", "invalid_alternate", "invalid_cover", "invalid_cover_port", "invalid_address", "invalid_dns", "profile_taken", "port_taken"].contains(failure.code) {
             advanced = true
         }
         stage = .failed(failure)
     }
 
     func start() {
-        guard !running, blocked == nil, !form.host.isEmpty, !form.profile.isEmpty else { return }
+        guard !running, blocked == nil, form.hasChanges, !form.host.isEmpty, !form.profile.isEmpty else { return }
         let request = form
         expiresAt = nil
         version = nil
-        if updating != nil { model.busy = "Updating gateway…" }
+        if updating != nil { model.busy = editing ? "Saving Flow settings…" : "Updating gateway…" }
         stage = .working(updating == nil ? "Preparing setup…" : "Checking gateway…")
         task = Task {
             defer {
@@ -167,7 +196,7 @@ final class ContinuityPairing {
                 version = try await runner.run(
                     target: request.host, name: request.profile, port: request.gatewayPort,
                     allPorts: request.allPorts, fullTunnel: request.fullTunnel,
-                    alternate: request.secondIP, update: updating != nil
+                    alternate: request.secondIP, update: updating != nil && !editing, flow: request.flow
                 ) { message in
                     self.stage = .working(message)
                 }
@@ -177,8 +206,9 @@ final class ContinuityPairing {
                       let node = model.nodes.first(where: { $0.name == request.profile }),
                       node.source == "config", node.protocol == "continuity", node.transport == "flow",
                       node.port == request.gatewayPort,
-                      updating.map({ $0.address == node.address && $0.continuityAlternate == node.continuityAlternate })
-                        ?? request.matchesAddresses(node) else {
+                      (editing || updating == nil
+                        ? request.matchesAddresses(node) && request.matchesSettings(node)
+                        : updating?.address == node.address && updating?.continuityAlternate == node.continuityAlternate) else {
                     fail(CLI.Failure(code: "profile_unverified", message: "Couldn’t verify the saved profile.",
                                      hint: "Check your profiles in Celare, then retry."))
                     return
@@ -224,7 +254,7 @@ final class ContinuityPairing {
         guard case .failed(let failure) = stage, failure.code == "ssh_failed" else { return }
         do {
             try runner.openTerminal(target: form.host, name: form.profile, port: form.gatewayPort,
-                                    allPorts: form.allPorts, fullTunnel: form.fullTunnel, alternate: form.secondIP, update: updating != nil)
+                                    allPorts: form.allPorts, fullTunnel: form.fullTunnel, alternate: form.secondIP, update: updating != nil && !editing, flow: form.flow)
             stage = .terminal
         } catch let error as CLI.Failure {
             fail(error)
@@ -238,7 +268,7 @@ struct ContinuitySetupView: View {
     @Bindable var pairing: ContinuityPairing
     let close: () -> Void
     @FocusState private var focused: Field?
-    private enum Field { case target, name, port, alternate }
+    private enum Field { case target, name, address, port, alternate, cover, coverPort, dns }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
@@ -247,25 +277,37 @@ struct ContinuitySetupView: View {
                 result
             case .editing, .working, .failed:
                 header
-                VStack(alignment: .leading, spacing: 16) {
-                    if let node = pairing.updating {
-                        updateFields(node)
-                    } else {
-                        fields
-                        if pairing.form.fullTunnel { routingWarning }
-                        requirements
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        Group {
+                            if let node = pairing.updating, !pairing.editing {
+                                updateFields(node)
+                            } else {
+                                fields
+                                if pairing.form.fullTunnel { routingWarning }
+                                if pairing.editing {
+                                    detail(pairing.blocked ?? "Gateway changes may restart the service. Allow TCP and UDP on the selected port. Celare tests HTTPS before saving.")
+                                } else {
+                                    requirements
+                                }
+                            }
+                        }
+                        .disabled(pairing.running)
+                        if case .failed(let failure) = pairing.stage {
+                            ErrorNote(failure: failure) { pairing.stage = .editing }
+                        }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { pairing.contentHeight = $0 }
                 }
-                .disabled(pairing.running)
-                if case .failed(let failure) = pairing.stage {
-                    ErrorNote(failure: failure) { pairing.stage = .editing }
-                }
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(height: min(pairing.contentHeight, max(260, (NSScreen.main?.visibleFrame.height ?? 800) - 250)))
                 actions
             }
         }
         .padding(.horizontal, 26)
         .padding(.vertical, 22)
-        .frame(width: 478)
+        .frame(width: 504)
         .fixedSize(horizontal: false, vertical: true)
         .foregroundStyle(Palette.ink, Palette.muted)
         .background(Palette.paper)
@@ -280,6 +322,10 @@ struct ContinuitySetupView: View {
             case "invalid_name": focused = .name
             case "invalid_port": focused = .port
             case "invalid_alternate": focused = .alternate
+            case "invalid_address": focused = .address
+            case "invalid_dns": focused = .dns
+            case "invalid_cover": focused = .cover
+            case "invalid_cover_port": focused = .coverPort
             default: break
             }
         }
@@ -307,7 +353,7 @@ struct ContinuitySetupView: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 5) {
                 if let node = pairing.updating {
-                    headline("Update Gateway")
+                    headline(pairing.editing ? "Edit Flow Settings" : "Update Gateway")
                     detail(node.name + " · Port " + String(node.port))
                 } else {
                     headline("Pair your VPS")
@@ -363,15 +409,21 @@ struct ContinuitySetupView: View {
     private var fields: some View {
         Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 10) {
             GridRow {
-                Text("VPS IP or SSH alias").fontWeight(.medium)
+                Text(pairing.editing ? "SSH host" : "VPS IP or SSH alias").fontWeight(.medium)
                 input("VPS IP or SSH alias", prompt: "Your server address or alias", text: $pairing.form.target, field: .target)
             }
-            GridRow {
-                Text("Profile name").fontWeight(.medium)
-                input("Profile name", prompt: "My VPS", text: $pairing.form.name, field: .name)
+            if pairing.editing {
+                GridRow {
+                    Text("Gateway IP").fontWeight(.medium)
+                    input("Gateway IP", prompt: "Primary address", text: $pairing.form.flow.address, field: .address)
+                }
+            } else {
+                GridRow {
+                    Text("Profile name").fontWeight(.medium)
+                    input("Profile name", prompt: "My VPS", text: $pairing.form.name, field: .name)
+                }
+                advancedButton.gridCellUnsizedAxes(.horizontal)
             }
-            advancedButton
-                .gridCellUnsizedAxes(.horizontal)
             if pairing.advanced {
                 GridRow {
                     Text("Gateway port").fontWeight(.medium)
@@ -384,6 +436,30 @@ struct ContinuitySetupView: View {
                     input("Second IP", prompt: "Optional · same VPS", text: $pairing.form.alternate, field: .alternate)
                         .help("For a new gateway, enter a public IPv4 and IPv6 on the same VPS. Both use the gateway port.")
                 }
+                if pairing.form.dualStack {
+                    GridRow {
+                        Text("Prefer").fontWeight(.medium)
+                        Picker("IP preference", selection: $pairing.form.flow.prefer) {
+                            Text("Auto").tag("")
+                            Text("IPv4").tag("ipv4")
+                            Text("IPv6").tag("ipv6")
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.segmented)
+                        .help("Auto tries the primary IP first. Both addresses remain available for fallback.")
+                    }
+                }
+                GridRow {
+                    Text("Cover domain").fontWeight(.medium)
+                    HStack(spacing: 8) {
+                        input("Cover domain", prompt: "www.apple.com", text: $pairing.form.flow.cover, field: .cover)
+                            .help("Leave empty to use the default domain and port.")
+                        input("Cover port", prompt: "Saved", text: $pairing.form.flow.coverPort, field: .coverPort)
+                            .frame(width: 76)
+                            .disabled(pairing.form.flow.domain.isEmpty)
+                            .help("Destination port on the cover host. Default is 443.")
+                    }
+                }
                 GridRow {
                     Text("Access").fontWeight(.medium)
                     PairingChoice(label: "Access", first: "Web only", second: "All public ports",
@@ -395,8 +471,14 @@ struct ContinuitySetupView: View {
                     Text("Routing").fontWeight(.medium)
                     PairingChoice(label: "Routing", first: "My rules", second: "Full tunnel",
                                   firstHint: "Keep your blocks, direct routes and DNS settings.",
-                                  secondHint: "Skip all rules, including blocks. Use 1.1.1.1 through the tunnel.",
+                                  secondHint: "Skip all rules, including blocks. Route DNS through the tunnel.",
                                   selection: $pairing.form.fullTunnel)
+                }
+                GridRow {
+                    Text("DNS over HTTPS").fontWeight(.medium)
+                    input("DNS over HTTPS", prompt: pairing.form.fullTunnel ? "https://1.1.1.1/dns-query" : "Use global DNS",
+                          text: $pairing.form.flow.dns, field: .dns)
+                        .help("Override DNS for this profile with https://IP/dns-query. Clear to reset.")
                 }
             }
         }
@@ -430,7 +512,7 @@ struct ContinuitySetupView: View {
         NoteCard(tint: .orange) {
             HStack(alignment: .top, spacing: 8) {
                 Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
-                Text("Full tunnel skips all rules, including blocks. DNS goes through the tunnel to 1.1.1.1.")
+                Text("Full tunnel skips all rules, including blocks. DNS goes through the tunnel.")
                     .font(.system(size: 12))
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -483,13 +565,13 @@ struct ContinuitySetupView: View {
                     if case .failed = pairing.stage {
                         Text("Try Again")
                     } else {
-                        Text(pairing.updating == nil ? "Pair VPS" : "Update Gateway")
+                        Text(pairing.editing ? "Save Settings" : pairing.updating == nil ? "Pair VPS" : "Update Gateway")
                     }
                 }
                 .buttonStyle(PrimaryBarStyle())
                 .frame(width: pairing.updating == nil ? 112 : 150)
                 .keyboardShortcut(.defaultAction)
-                .disabled(pairing.blocked != nil || pairing.form.host.isEmpty || pairing.form.profile.isEmpty)
+                .disabled(!pairing.form.hasChanges || pairing.blocked != nil || pairing.form.host.isEmpty || pairing.form.profile.isEmpty)
             }
         }
     }

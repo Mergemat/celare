@@ -95,6 +95,7 @@ func (a *app) configInitCmd() *cobra.Command {
 
 func (a *app) configCheckCmd() *cobra.Command {
 	var flow bool
+	var flowDNS string
 	cmd := &cobra.Command{
 		Use:   "check",
 		Short: "Validate config.toml and report every problem",
@@ -108,6 +109,9 @@ func (a *app) configCheckCmd() *cobra.Command {
 				return &apiError{Code: "config_invalid", Message: "config.toml has problems", Problems: problems, Hint: "fix them and run `celare config check` again"}
 			}
 			if flow {
+				if flowDNS != "" {
+					cfg.DNS = []string{flowDNS}
+				}
 				if _, err := system.FlowDNS(cfg); err != nil {
 					return failure("routing_required", err.Error(), "check your DNS settings or use Full tunnel for this profile")
 				}
@@ -126,6 +130,7 @@ func (a *app) configCheckCmd() *cobra.Command {
 			}, "celare apply --dry-run")
 		},
 	}
+	cmd.Flags().StringVar(&flowDNS, "flow-dns", "", "Check this profile DNS override with --flow")
 	cmd.Flags().BoolVar(&flow, "flow", false, "Check DNS compatibility before pairing a Flow gateway")
 	return cmd
 }

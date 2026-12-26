@@ -51,7 +51,17 @@ type nodeView struct {
 	Security            string     `json:"security,omitempty"`
 	FullTunnel          bool       `json:"fullTunnel,omitempty"`
 	ContinuityAlternate string     `json:"continuityAlternate,omitempty"`
+	FlowSettings        *flowView  `json:"flowSettings,omitempty"`
 	ContinuityExpiresAt *time.Time `json:"continuityExpiresAt,omitempty"`
+}
+
+// The menu receives only editable settings, never device names or credentials.
+type flowView struct {
+	AllPorts  bool   `json:"allPorts"`
+	Prefer    string `json:"prefer"`
+	Cover     string `json:"cover"`
+	CoverPort int    `json:"coverPort"`
+	DNS       string `json:"dns"`
 }
 
 func viewOf(e library.Entry) nodeView {
@@ -62,6 +72,8 @@ func viewOf(e library.Entry) nodeView {
 	if e.Node.Protocol == node.Continuity {
 		v.ContinuityAlternate = e.Node.Packet.Alternate
 		if e.Node.Packet.Flow {
+			p := e.Node.Packet
+			v.FlowSettings = &flowView{p.Extended, p.Prefer, p.CoverSNI, p.CoverPort, p.DNS}
 			v.Transport = "flow"
 			v.Security = "tls"
 		} else if e.Node.Packet.Session {
@@ -191,7 +203,7 @@ func (a *app) nodesAddCmd() *cobra.Command {
 
 For a manual Continuity node, --full-tunnel routes traffic through the
 gateway without applying global rules, including local-network bypasses
-and blocks. It uses https://1.1.1.1/dns-query through the tunnel. Other
+and blocks. It uses the profile resolver or the default through the tunnel. Other
 profiles keep their routing and DNS settings. Only the local config stores
 this choice.`,
 		Args: exactArgs(1, "one share link"),
@@ -227,13 +239,13 @@ this choice.`,
 				}
 				fmt.Fprintf(w, "%s node %q (%s %s:%d)\n", verb, name, n.Protocol, n.Address, n.Port)
 				if fullTunnel {
-					fmt.Fprintln(w, "  full tunnel · no global rules · DNS over HTTPS via 1.1.1.1")
+					fmt.Fprintln(w, "  full tunnel · no global rules · DNS over HTTPS through the tunnel")
 				}
 			}, "celare connect --confirm 30s -- "+quoteArg(name))
 		},
 	}
 	cmd.Flags().StringVar(&name, "name", "", "node name (default: the link's #fragment)")
-	cmd.Flags().BoolVar(&fullTunnel, "full-tunnel", false, "ignore global rules and use Celare's default DNS for this Continuity node only")
+	cmd.Flags().BoolVar(&fullTunnel, "full-tunnel", false, "ignore global rules and tunnel DNS for this Continuity node only")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "show what would be added without writing config.toml")
 	return cmd
 }

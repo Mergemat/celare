@@ -84,6 +84,8 @@ mkdir -p ~/.claude/skills/celare && celare skill > ~/.claude/skills/celare/SKILL
 
 ## Build
 
+This development branch builds the settings editor and Linux gateway bundle from a sibling Continuity checkout at `../continuity` (commit `1010f6c`). Keep both checkouts together while the matching module release is pending.
+
 Use the Go version in `go.mod` and the Swift toolchain in `.swift-version` with the macOS SDK. To select a specific installed SDK, pass `SWIFT_SDK=/path/to/MacOSX.sdk` to make.
 
 ```sh

@@ -166,12 +166,19 @@ func chooseUplink(n node.Node, other string, routes []netconf.Route, ours string
 			return n, netconf.Route{}, err
 		}
 	}
-	up, err := upstream(routes, ours, n.Address)
-	if err != nil && n.Protocol == node.Continuity && n.Packet.Alternate != "" {
+	dual := n.Protocol == node.Continuity && n.Packet.Alternate != ""
+	swap := func() {
 		alt := netip.MustParseAddrPort(n.Packet.Alternate)
 		primary := netip.AddrPortFrom(netip.MustParseAddr(n.Address), uint16(n.Port))
 		n.Packet.Alternate = primary.String()
 		n.Address, n.Port = alt.Addr().String(), int(alt.Port())
+	}
+	if dual && n.Packet.Prefer != "" && (n.Packet.Prefer == "ipv6") != netip.MustParseAddr(n.Address).Is6() {
+		swap()
+	}
+	up, err := upstream(routes, ours, n.Address)
+	if err != nil && dual {
+		swap()
 		up, err = upstream(routes, ours, n.Address)
 	} else if err != nil && other != "" && n.Protocol != node.Continuity {
 		n.Address = other

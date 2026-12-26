@@ -45,6 +45,9 @@ func SpecFor(cfg config.Config, e library.Entry) Spec {
 		s.Default, s.Rules = config.Proxy, nil
 		s.DNS = append([]string(nil), config.DefaultDNS...)
 	}
+	if e.Node.Packet.Flow && e.Node.Packet.DNS != "" && e.Node.Protocol == node.Continuity {
+		s.DNS = []string{e.Node.Packet.DNS}
+	}
 	return s
 }
 

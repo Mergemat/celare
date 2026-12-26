@@ -21,14 +21,34 @@ Celare checks the service and both certificates over SSH. A current gateway need
 
 If startup or the HTTPS test fails, the VPS tries to restore the previous gateway. If SSH drops before confirmation, retry **Update Gateway** to check the result. Custom services and mismatched pairings are left untouched.
 
+## Edit Flow settings
+
+Switch away from the saved profile or disconnect. Right-click it and choose **Edit Flow Settings…**. For older Continuity profiles, use **Update Gateway…** to move to Flow first. The editor loads the saved settings. Use **SSH host** to sign in to the existing VPS and **Gateway IP** for the public address that Celare should dial.
+
+Click **Save Settings** to test the candidate with an isolated HTTPS request. DNS, routing and IP preference changes use the Mac only. Gateway changes use SSH and briefly restart the selected service. Allow TCP and UDP on a new port in both firewalls before saving. The original service name and directory stay in place. If the gateway certificate needs another IP, the server keeps the same key and expiry and sends the new public certificate over SSH. A failed startup or rejected test triggers rollback. If SSH drops during final confirmation, verify the paired settings before reconnecting.
+
+Terminal examples use the same settings. Omitted flags on an edit keep their saved values.
+
+```sh
+celare continuity setup 192.0.2.1 --name Home --alternate 2001:db8::1 --prefer ipv6
+celare continuity edit my-ssh-alias --name Home --cover example.org:443 --port 9443
+celare continuity edit my-ssh-alias --name Home --dns https://9.9.9.9/dns-query --full-tunnel
+celare continuity edit my-ssh-alias --name Home --dns default --full-tunnel=false --prefer auto
+celare nodes show Home
+```
+
 ## Advanced settings
 
 | Setting | When to change it |
 | --- | --- |
-| Gateway port | Choose an unused port if you already have a gateway on 8444. Allow TCP and UDP on the new port. |
-| Second IP | If the VPS has both public IPv4 and IPv6, enter one IP in the main field and the other here. Both must be assigned to that VPS. |
-| Access | **Web only** allows TCP 80 and 443 and UDP 443. Choose **All public ports** for other apps. Destination port 53 stays blocked. |
-| Routing | **My rules** keeps your blocks, direct routes and DNS settings. **Full tunnel** bypasses all those rules, including blocks, and uses DNS over HTTPS through the gateway. |
+| Gateway IP | Use `--address IP` when editing an existing pairing on the same VPS. |
+| Gateway port | Choose an unused port if you already have a gateway on 8444. Use `--port PORT` from 1024 to 65535. |
+| Second IP | If the VPS has both public IPv4 and IPv6, enter one IP in the main field and the other here. Both must be assigned to that VPS. Use `--alternate IP` or remove it with `--alternate none`. |
+| IP preference | With two addresses, `--prefer auto` tries the primary first. Use `ipv4` or `ipv6` to try that family first with fallback. |
+| Cover domain and port | Use `--cover HOST[:PORT]` with a domain and optional port. Clear the domain or use `--cover default` for `www.apple.com:443`. Older profiles may show a saved port known only to the VPS. |
+| Access | **Web only** allows TCP 80 and 443 and UDP 443. Choose **All public ports** for other apps. Destination port 53 stays blocked. Use `--all-ports` or `--all-ports=false`. |
+| Routing | **My rules** keeps your blocks, direct routes and DNS settings. **Full tunnel** bypasses all those rules, including blocks, and uses DNS over HTTPS through the gateway. Use `--full-tunnel` or `--full-tunnel=false`. |
+| DNS over HTTPS | Use `--dns https://IP/dns-query` with one public IP. Leave blank or use `--dns default` to inherit global DNS under My rules or use 1.1.1.1 under Full tunnel. Explicit rule resolvers still apply under My rules. |
 
 Flow chooses the transport automatically. No transport switch is needed.
 
@@ -46,4 +66,4 @@ Right-click a profile that uses your rules and choose **Switch for 1 Minute…**
 
 Pairings last 90 days. Celare warns during the last seven days. Before expiry, pair a replacement on a new port with a new name, test it and switch over. Retrying an existing pairing does not renew it.
 
-Removing a profile on the Mac leaves the gateway on the VPS. Upgraded gateways keep their original service names. New gateways have a systemd service named `continuity-flow-PORT.service` and a matching directory under `/opt`. After switching away, disable the old service and close its firewall port if you no longer need it.
+Removing a profile on the Mac leaves the gateway on the VPS. Upgraded gateways and gateways moved to a different port keep their original service names. New gateways have a systemd service named `continuity-flow-PORT.service` and a matching directory under `/opt`. After switching away, disable the old service and close its firewall port if you no longer need it.

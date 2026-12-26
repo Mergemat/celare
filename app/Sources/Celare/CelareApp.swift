@@ -34,7 +34,7 @@ struct CelareApp: App {
 
     var body: some Scene {
         MenuBarExtra {
-            MenuView(model: model, openContinuity: { setupWindow.show(model: model, updating: $0) })
+            MenuView(model: model, openContinuity: { setupWindow.show(model: model, updating: $0, editing: $1) })
         } label: {
             Image(nsImage: Mark.menuBarImage(connected: model.tunnel?.isUp == true))
         }

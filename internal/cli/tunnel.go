@@ -281,7 +281,7 @@ func printChange(w io.Writer, c daemon.Change) {
 		fmt.Fprintln(w, "  "+c.Reason)
 	}
 	if c.To != nil && c.To.FullTunnel {
-		fmt.Fprintln(w, "  Global rules stay saved but inactive on this profile. DNS uses https://1.1.1.1/dns-query through the tunnel.")
+		fmt.Fprintln(w, "  Global rules stay saved but inactive on this profile. DNS uses HTTPS through the tunnel.")
 	}
 	printDiff(w, c.Diff)
 }

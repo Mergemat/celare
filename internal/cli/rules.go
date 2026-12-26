@@ -284,6 +284,9 @@ rule whose --dns server looks it up, if one does.`,
 					return failure("rules_disabled", "This profile uses Full tunnel and skips all global rules", "select a profile using My rules")
 				}
 				n = entry.Node
+				if n.Packet.Flow && n.Packet.DNS != "" {
+					cfg.DNS = []string{n.Packet.DNS}
+				}
 			}
 			xray, err := routingConfigFor(cfg, n)
 			if err != nil {

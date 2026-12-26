@@ -76,26 +76,40 @@ struct ContinuitySetup: Sendable {
         }
     }
 
-    private func arguments(target: String, name: String, port: Int, allPorts: Bool, fullTunnel: Bool, alternate: String = "", update: Bool = false) throws -> [String] {
-        try Self.validate(target: target, name: name, port: port, alternate: alternate)
+    private func arguments(target: String, name: String, port: Int, allPorts: Bool, fullTunnel: Bool, alternate: String = "", update: Bool = false, flow: FlowInput = FlowInput()) throws -> [String] {
+        try Self.validate(target: target, name: name, port: port, alternate: flow.original == nil ? alternate : "")
         guard getuid() != 0, geteuid() != 0 else {
             throw CLI.Failure(code: "root", message: "Run Celare as your regular Mac user.", hint: nil)
         }
         if update { return ["continuity", "setup", target, "--name", name, "--upgrade-gateway"] }
+        let extra = try flow.arguments(alternate: alternate)
+        if let saved = flow.original, let previous = saved.flowSettings {
+            guard saved.name == name, saved.transport == "flow", GatewayAddress(flow.gateway) != nil else {
+                throw CLI.Failure(code: "invalid_address", message: "Enter the primary gateway IP.", hint: nil)
+            }
+            try Self.validate(target: flow.gateway, name: name, port: port, alternate: alternate)
+            var args = ["continuity", "edit", target, "--name", name]
+            if flow.gateway != saved.address { args += ["--address", flow.gateway] }
+            if port != saved.port { args += ["--port", String(port)] }
+            if alternate != FlowInput.alternate(saved) { args += ["--alternate", alternate.isEmpty ? "none" : alternate] }
+            if allPorts != previous.allPorts { args.append("--all-ports=\(allPorts)") }
+            if fullTunnel != (saved.fullTunnel == true) { args.append("--full-tunnel=\(fullTunnel)") }
+            return args + extra
+        }
         var args = ["continuity", "setup", target, "--name", name, "--port", String(port)]
         if !alternate.isEmpty { args += ["--alternate", alternate] }
         if allPorts { args.append("--all-ports") }
         if fullTunnel { args.append("--full-tunnel") }
-        return args
+        return args + extra
     }
 
     private let systemPath = "/usr/bin:/bin:/usr/sbin:/sbin"
 
     @discardableResult
-    func run(target: String, name: String, port: Int, allPorts: Bool, fullTunnel: Bool, alternate: String = "", update: Bool = false,
+    func run(target: String, name: String, port: Int, allPorts: Bool, fullTunnel: Bool, alternate: String = "", update: Bool = false, flow: FlowInput = FlowInput(),
              progress: @escaping @MainActor @Sendable (String) -> Void) async throws -> String? {
         interactiveHelper.withLock { $0 = nil }
-        let args = try arguments(target: target, name: name, port: port, allPorts: allPorts, fullTunnel: fullTunnel, alternate: alternate, update: update)
+        let args = try arguments(target: target, name: name, port: port, allPorts: allPorts, fullTunnel: fullTunnel, alternate: alternate, update: update, flow: flow)
         try Task.checkCancellation()
         let helper = try bundledHelper()
         let result = try await execute(helper, args + ["--yes", "--app"], timeout: 600, progress: progress)
@@ -117,6 +131,15 @@ struct ContinuitySetup: Sendable {
         case "ssh_failed":
             message = "SSH couldn’t sign in to the gateway."
             hint = "Open Terminal to review the host key or sign in interactively."
+        case "edit_failed":
+            message = "Couldn’t verify the new settings."
+            hint = "Check the gateway, DNS and port settings, then try again."
+        case "local_rollback_failed":
+            message = "Couldn’t restore the local profile."
+            hint = "Review the saved pairing before reconnecting."
+        case "invalid_dns":
+            message = "Check the profile DNS."
+            hint = "Use https://IP/dns-query with a public IP or clear the field."
         case "routing_required":
             message = "Check your DNS settings."
             hint = "Use one public IP with DNS over HTTPS for global and proxy DNS. Full tunnel skips your blocks."
@@ -184,6 +207,7 @@ struct ContinuitySetup: Sendable {
 
     private struct Output {
         let update: Bool
+        let edit: Bool
         var version: String?
         var success = false
         var ready = false
@@ -200,6 +224,9 @@ struct ContinuitySetup: Sendable {
                 error = String(match.1)
             } else if stage < 4, line == "[\(stage + 1)/4]" || line.hasPrefix("[\(stage + 1)/4] ") {
                 stage += 1
+                if edit {
+                    return ["Checking the saved profile…", "Checking the pairing…", "Preparing the changes…", "Testing HTTPS through Flow…"][stage - 1]
+                }
                 if update {
                     return ["Checking the saved pairing…", "Checking the gateway over SSH…",
                             "Applying the update…", "Testing HTTPS through Flow…"][stage - 1]
@@ -233,7 +260,7 @@ struct ContinuitySetup: Sendable {
         // Never wait for EOF from an inherited descriptor. Drain the pipe in
         // bounded chunks so a noisy child cannot block on a full pipe.
         let deadline = ContinuousClock.now + .seconds(timeout)
-        var output = Output(update: args.contains("--upgrade-gateway"))
+        var output = Output(update: args.contains("--upgrade-gateway"), edit: args.dropFirst().first == "edit")
         var buffer = [UInt8](repeating: 0, count: 8192)
         var line = [UInt8]()
         do {
@@ -282,8 +309,8 @@ struct ContinuitySetup: Sendable {
     // Only the explicit Terminal action uses a shell. Quote every token,
     // including application paths with spaces or apostrophes. Leave both
     // confirmations and host-key verification to the interactive helper.
-    func terminalCommand(target: String, name: String, port: Int, allPorts: Bool, fullTunnel: Bool, alternate: String = "", update: Bool = false) throws -> String {
-        let args = try arguments(target: target, name: name, port: port, allPorts: allPorts, fullTunnel: fullTunnel, alternate: alternate, update: update)
+    func terminalCommand(target: String, name: String, port: Int, allPorts: Bool, fullTunnel: Bool, alternate: String = "", update: Bool = false, flow: FlowInput = FlowInput()) throws -> String {
+        let args = try arguments(target: target, name: name, port: port, allPorts: allPorts, fullTunnel: fullTunnel, alternate: alternate, update: update, flow: flow)
         guard let helper = interactiveHelper.withLock({ $0 }), try bundledHelper() == helper else {
             throw Self.failure("setup_failed")
         }
@@ -292,8 +319,8 @@ struct ContinuitySetup: Sendable {
         return tokens.map { "'" + $0.replacingOccurrences(of: "'", with: "'\\''") + "'" }.joined(separator: " ")
     }
 
-    func openTerminal(target: String, name: String, port: Int, allPorts: Bool, fullTunnel: Bool, alternate: String = "", update: Bool = false) throws {
-        let command = try terminalCommand(target: target, name: name, port: port, allPorts: allPorts, fullTunnel: fullTunnel, alternate: alternate, update: update)
+    func openTerminal(target: String, name: String, port: Int, allPorts: Bool, fullTunnel: Bool, alternate: String = "", update: Bool = false, flow: FlowInput = FlowInput()) throws {
+        let command = try terminalCommand(target: target, name: name, port: port, allPorts: allPorts, fullTunnel: fullTunnel, alternate: alternate, update: update, flow: flow)
         let fm = FileManager.default
         let directory = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         let script = directory.appendingPathComponent("Continuity.command")
